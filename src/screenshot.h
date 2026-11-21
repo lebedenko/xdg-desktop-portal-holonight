@@ -16,18 +16,21 @@ class ScreenshotRequest;
 class ScreenshotPortal final : public QObject {
  public:
   enum class Target { Desktop, Area, Choice, Color };
-  using Approval = std::function<void(Target, std::function<void(bool)>)>;
-  using Capture = std::function<void(Target, std::function<void(const QImage&)>, std::function<void(const QColor&)>)>;
+  using ImageResult = std::function<void(const QImage&)>;
+  using ColorResult = std::function<void(const QColor&)>;
+  using EndReview = std::function<void(uint)>;
+  using Capture = std::function<void(ImageResult)>;
+  using Review = std::function<void(Target, const QString&, const QImage&, ImageResult, ColorResult, EndReview)>;
 
-  explicit ScreenshotPortal(Approval approval = {}, Capture capture = {});
+  explicit ScreenshotPortal(Capture capture = {}, Review review = {});
   ~ScreenshotPortal() override;
   static QString introspection();
   bool handleMessage(const QDBusMessage& message, QDBusConnection connection, bool stopping);
   void shutdown();
 
  private:
-  Approval approval_;
   Capture capture_;
+  Review review_;
   QPointer<ScreenshotRequest> active_;
 };
 }  // namespace Portal

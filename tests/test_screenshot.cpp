@@ -24,19 +24,26 @@ class Desktop final : public QDBusVirtualObject {
  public:
   using Target = ScreenshotPortal::Target;
 
-  std::optional<Target> pendingApproval;
-  std::optional<Target> startedCapture;
-  std::function<void(bool)> approve;
-  std::function<void(const QImage&)> image;
-  std::function<void(const QColor&)> color;
-  ScreenshotPortal portal{[this](Target target, auto callback) {
-                            pendingApproval = target;
-                            approve = std::move(callback);
+  std::optional<Target> reviewTarget;
+  QString reviewedApp;
+  QColor previewPixel;
+  int captureCount = 0;
+  ScreenshotPortal::ImageResult acquired;
+  ScreenshotPortal::ImageResult share;
+  ScreenshotPortal::ColorResult pick;
+  ScreenshotPortal::EndReview endReview;
+  ScreenshotPortal portal{[this](auto callback) {
+                            ++captureCount;
+                            acquired = std::move(callback);
                           },
-                          [this](Target target, auto imageCallback, auto colorCallback) {
-                            startedCapture = target;
-                            image = std::move(imageCallback);
-                            color = std::move(colorCallback);
+                          [this](Target target, const QString& app, const QImage& preview, auto shareCallback,
+                                 auto pickCallback, auto endCallback) {
+                            reviewTarget = target;
+                            reviewedApp = app;
+                            previewPixel = preview.pixelColor(0, 0);
+                            share = std::move(shareCallback);
+                            pick = std::move(pickCallback);
+                            endReview = std::move(endCallback);
                           }};
 
   QString introspect(const QString&) const override { return ScreenshotPortal::introspection(); }
@@ -108,48 +115,56 @@ class ScreenshotTest final : public QObject {
     auto malformed = serverCall(DesktopPath, Interface, "Screenshot", {QString("invalid")}, &broker_);
     QTRY_VERIFY(malformed.isFinished());
     QCOMPARE(malformed.reply().errorName(), "org.freedesktop.DBus.Error.InvalidArgs");
-    QVERIFY(!desktop_->pendingApproval && !desktop_->startedCapture);
+    QVERIFY(!desktop_->reviewTarget && desktop_->captureCount == 0);
   }
 
   void targetPolicy_data() {
     QTest::addColumn<QVariantMap>("options");
-    QTest::addColumn<int>("before");
-    QTest::addColumn<int>("after");
+    QTest::addColumn<int>("expectedReview");
+    QTest::addColumn<bool>("valid");
     using Target = Desktop::Target;
-    const QVariant checked(true);
-    QTest::newRow("desktop approval") << QVariantMap{} << int(Target::Desktop) << int(Target::Desktop);
-    QTest::newRow("checked desktop") << QVariantMap{{"permission_store_checked", checked}} << -1
-                                     << int(Target::Desktop);
-    QTest::newRow("interactive choice") << QVariantMap{{"interactive", true}, {"permission_store_checked", checked}}
-                                        << int(Target::Choice) << int(Target::Area);
+    QTest::newRow("desktop review") << QVariantMap{} << int(Target::Desktop) << true;
+    QTest::newRow("checked desktop") << QVariantMap{{"permission_store_checked", true}} << -1 << true;
+    QTest::newRow("interactive choice") << QVariantMap{{"interactive", true}, {"permission_store_checked", true}}
+                                        << int(Target::Choice) << true;
     QTest::newRow("explicit desktop") << QVariantMap{{"interactive", true}, {"target", 1U}} << int(Target::Desktop)
-                                      << int(Target::Desktop);
-    QTest::newRow("explicit area") << QVariantMap{{"target", 4U}, {"permission_store_checked", checked}}
-                                   << int(Target::Area) << int(Target::Area);
-    QTest::newRow("unsupported target") << QVariantMap{{"target", 2U}} << -1 << -1;
-    QTest::newRow("multiple targets") << QVariantMap{{"target", 5U}} << -1 << -1;
+                                      << true;
+    QTest::newRow("explicit area") << QVariantMap{{"target", 4U}, {"permission_store_checked", true}}
+                                   << int(Target::Area) << true;
+    QTest::newRow("unsupported target") << QVariantMap{{"target", 2U}} << -1 << false;
+    QTest::newRow("multiple targets") << QVariantMap{{"target", 5U}} << -1 << false;
   }
 
   void targetPolicy() {
     QFETCH(QVariantMap, options);
-    QFETCH(int, before);
-    QFETCH(int, after);
+    QFETCH(int, expectedReview);
+    QFETCH(bool, valid);
     auto pending = call(broker_, "Screenshot", options);
-    if (after < 0) {
+    if (!valid) {
       QTRY_VERIFY(pending.isFinished());
       QCOMPARE(pending.reply().arguments().value(0).toUInt(), 2U);
-      QVERIFY(!desktop_->pendingApproval && !desktop_->startedCapture);
+      QVERIFY(!desktop_->reviewTarget && desktop_->captureCount == 0);
       return;
     }
-    if (before >= 0) {
-      QTRY_VERIFY(desktop_->pendingApproval.has_value());
-      QCOMPARE(int(*desktop_->pendingApproval), before);
-      QVERIFY(!desktop_->startedCapture);
-      desktop_->approve(true);
+    QTRY_COMPARE(desktop_->captureCount, 1);
+    QVERIFY(!desktop_->reviewTarget);
+    QVERIFY(!pending.isFinished());
+    QVERIFY(QDir(runtime_.path()).isEmpty());
+    desktop_->acquired(pixels());
+    if (expectedReview >= 0) {
+      QVERIFY(desktop_->reviewTarget);
+      QCOMPARE(int(*desktop_->reviewTarget), expectedReview);
+      QCOMPARE(desktop_->reviewedApp, QString("org.example.Test"));
+      QCOMPARE(desktop_->previewPixel, QColor(Qt::red));
+      desktop_->pick(Qt::green);
+      QCoreApplication::processEvents();
+      QVERIFY(!pending.isFinished());
+      QVERIFY(QDir(runtime_.path()).isEmpty());
+      desktop_->share(pixels());
+      desktop_->share(pixels());
+    } else {
+      QVERIFY(!desktop_->reviewTarget);
     }
-    QTRY_VERIFY(desktop_->startedCapture.has_value());
-    QCOMPARE(int(*desktop_->startedCapture), after);
-    desktop_->image(pixels());
     QTRY_VERIFY(pending.isFinished());
     QCOMPARE(pending.reply().signature(), "ua{sv}");
     QCOMPARE(pending.reply().arguments().value(0).toUInt(), 0U);
@@ -157,6 +172,7 @@ class ScreenshotTest final : public QObject {
     QCOMPARE(uri.metaType(), QMetaType::fromType<QString>());
     const QFileInfo png(QUrl(uri.toString()).toLocalFile());
     QVERIFY(png.exists());
+    QCOMPARE(QDir(runtime_.path()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size(), 1);
     QCOMPARE(png.dir().path().section('/', 0, -2), runtime_.path());
     const QFileInfo directory(png.absolutePath());
     QVERIFY(!(directory.permissions() & (QFile::ReadGroup | QFile::ReadOther)));
@@ -165,10 +181,44 @@ class ScreenshotTest final : public QObject {
     QVERIFY(QDir().rmdir(png.absolutePath()));
   }
 
-  void colorBusyCloseAndLateCallbacks() {
+  void pickDisclosesOnlyColor() {
     auto pending = call(broker_, "PickColor", {{"permission_store_checked", true}});
-    QTRY_COMPARE(desktop_->pendingApproval, Desktop::Target::Color);
-    QVERIFY(!desktop_->startedCapture);
+    QTRY_COMPARE(desktop_->captureCount, 1);
+    QVERIFY(!desktop_->reviewTarget);
+    desktop_->acquired(pixels());
+    QCOMPARE(desktop_->reviewTarget, Desktop::Target::Color);
+    desktop_->share(pixels());
+    QCoreApplication::processEvents();
+    QVERIFY(!pending.isFinished());
+    QVERIFY(QDir(runtime_.path()).isEmpty());
+
+    desktop_->pick(Qt::green);
+    QTRY_VERIFY(pending.isFinished());
+    QCOMPARE(pending.reply().arguments().value(0).toUInt(), 0U);
+    QCOMPARE(results(pending).keys(), QStringList{"color"});
+    const auto color = results(pending).value("color").value<QDBusArgument>();
+    QCOMPARE(color.currentSignature(), "(ddd)");
+    const auto rgb = qdbus_cast<SettingsPortalAccentColor>(color);
+    QCOMPARE(rgb.red, 0.0);
+    QCOMPARE(rgb.green, 1.0);
+    QCOMPARE(rgb.blue, 0.0);
+    QVERIFY(QDir(runtime_.path()).isEmpty());
+  }
+
+  void closeCancels_data() {
+    QTest::addColumn<bool>("reviewing");
+    QTest::newRow("acquisition") << false;
+    QTest::newRow("review") << true;
+  }
+
+  void closeCancels() {
+    QFETCH(bool, reviewing);
+    auto pending = call(broker_, "Screenshot", {});
+    QTRY_COMPARE(desktop_->captureCount, 1);
+    if (reviewing) {
+      desktop_->acquired(pixels());
+      QVERIFY(desktop_->reviewTarget);
+    }
     auto busy = call(broker_, "Screenshot", {}, "/org/freedesktop/portal/desktop/request/test/second");
     QTRY_VERIFY(busy.isFinished());
     QCOMPARE(busy.reply().arguments().value(0).toUInt(), 2U);
@@ -180,60 +230,79 @@ class ScreenshotTest final : public QObject {
     QTRY_VERIFY(close.isFinished() && pending.isFinished());
     QCOMPARE(close.reply().type(), QDBusMessage::ReplyMessage);
     QCOMPARE(pending.reply().arguments().value(0).toUInt(), 1U);
-    desktop_->approve(false);
-    QVERIFY(!desktop_->startedCapture);
+    QVERIFY(results(pending).isEmpty());
+    desktop_->acquired(pixels());
+    if (reviewing) {
+      desktop_->share(pixels());
+      desktop_->endReview(2);
+    } else {
+      QVERIFY(!desktop_->reviewTarget);
+    }
+    QCoreApplication::processEvents();
+    QVERIFY(QDir(runtime_.path()).isEmpty());
+  }
 
-    pending = call(broker_, "PickColor", {});
-    QTRY_VERIFY(!pending.isFinished() && desktop_->pendingApproval.has_value());
-    QTRY_VERIFY([&] {
-      auto registered = serverCall(Handle, "org.freedesktop.DBus.Introspectable", "Introspect");
-      return QTest::qWaitFor([&] { return registered.isFinished(); }) &&
-             registered.reply().arguments().value(0).toString().contains("impl.portal.Request");
-    }());
-    desktop_->approve(false);
-    QTRY_COMPARE(desktop_->startedCapture, Desktop::Target::Color);
-    desktop_->color(Qt::green);
+  void reviewEndsWithoutDisclosure_data() {
+    QTest::addColumn<uint>("response");
+    QTest::newRow("cancel") << 1U;
+    QTest::newRow("layout failure") << 2U;
+  }
+
+  void reviewEndsWithoutDisclosure() {
+    QFETCH(uint, response);
+    auto pending = call(broker_, "Screenshot", {});
+    QTRY_COMPARE(desktop_->captureCount, 1);
+    desktop_->acquired(pixels());
+    QVERIFY(desktop_->endReview);
+    desktop_->endReview(response);
+    desktop_->share(pixels());
     QTRY_VERIFY(pending.isFinished());
-    QCOMPARE(pending.reply().arguments().value(0).toUInt(), 0U);
-    const auto color = results(pending).value("color").value<QDBusArgument>();
-    QCOMPARE(color.currentSignature(), "(ddd)");
-    const auto rgb = qdbus_cast<SettingsPortalAccentColor>(color);
-    QCOMPARE(rgb.red, 0.0);
-    QCOMPARE(rgb.green, 1.0);
-    QCOMPARE(rgb.blue, 0.0);
+    QCOMPARE(pending.reply().arguments().value(0).toUInt(), response);
+    QVERIFY(results(pending).isEmpty());
+    QVERIFY(QDir(runtime_.path()).isEmpty());
   }
 
   void shutdownDuringAcquisition() {
     auto pending = call(broker_, "Screenshot", {{"permission_store_checked", true}});
-    QTRY_COMPARE(desktop_->startedCapture, Desktop::Target::Desktop);
+    QTRY_COMPARE(desktop_->captureCount, 1);
     desktop_->portal.shutdown();
-    desktop_->image(pixels());
+    desktop_->acquired(pixels());
     QTRY_VERIFY(pending.isFinished());
     QCOMPARE(pending.reply().arguments().value(0).toUInt(), 2U);
     QVERIFY(results(pending).isEmpty());
     QTRY_VERIFY(QDir(runtime_.path()).isEmpty());
   }
 
-  void shutdownWhileEncodingKeepsNoPng() {
-    auto pending = call(broker_, "Screenshot", {{"permission_store_checked", true}});
-    QTRY_COMPARE(desktop_->startedCapture, Desktop::Target::Desktop);
-    desktop_->image(pixels());
+  void shutdownBeforePublicationKeepsNoPng() {
+    auto pending = call(broker_, "Screenshot", {});
+    QTRY_COMPARE(desktop_->captureCount, 1);
+    desktop_->acquired(pixels());
+    QVERIFY(desktop_->share);
+    desktop_->share(pixels());
+    auto* request = desktop_->portal.findChild<QDBusVirtualObject*>();
+    QVERIFY(request);
+    // Run encoding only. The publication event posted by encoding runs in the next pass.
+    QCoreApplication::sendPostedEvents(request, QEvent::MetaCall);
+    QVERIFY(!pending.isFinished());
+    QVERIFY(QDir(runtime_.path()).isEmpty());
     desktop_->portal.shutdown();
     QTRY_VERIFY(pending.isFinished());
     QCOMPARE(pending.reply().arguments().value(0).toUInt(), 2U);
     QVERIFY(results(pending).isEmpty());
-    QTRY_VERIFY(QDir(runtime_.path()).isEmpty());
+    QVERIFY(QDir(runtime_.path()).isEmpty());
   }
 
   void ownerLossKeepsNoPng() {
-    auto pending = call(broker_, "Screenshot", {{"permission_store_checked", true}});
-    QTRY_COMPARE(desktop_->startedCapture, Desktop::Target::Desktop);
+    auto pending = call(broker_, "Screenshot", {});
+    QTRY_COMPARE(desktop_->captureCount, 1);
+    desktop_->acquired(pixels());
+    QVERIFY(desktop_->share);
     QVERIFY(broker_.unregisterService(BrokerName));
-    desktop_->image(pixels());
+    desktop_->share(pixels());
     QTRY_VERIFY(pending.isFinished());
     QCOMPARE(pending.reply().arguments().value(0).toUInt(), 1U);
     QVERIFY(results(pending).isEmpty());
-    desktop_->image(pixels());
+    desktop_->acquired(pixels());
     QTRY_VERIFY(QDir(runtime_.path()).isEmpty());
     QVERIFY(broker_.registerService(BrokerName));
   }
