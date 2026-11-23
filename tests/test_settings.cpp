@@ -75,19 +75,12 @@ class SettingsTests : public QObject {
         backend.Read(QStringLiteral("org.freedesktop.appearance"), QStringLiteral("reduced-motion")).variant().toUInt(),
         0U);
 
-    const auto all = backend.ReadAll({QStringLiteral("org.freedesktop.appearance")});
-    QCOMPARE(all.value(QStringLiteral("org.freedesktop.appearance"))
-                 .value(QStringLiteral("contrast"))
-                 .value<QDBusVariant>()
-                 .variant()
-                 .toUInt(),
-             0U);
-    QCOMPARE(all.value(QStringLiteral("org.freedesktop.appearance"))
-                 .value(QStringLiteral("reduced-motion"))
-                 .value<QDBusVariant>()
-                 .variant()
-                 .toUInt(),
-             0U);
+    const auto appearance = backend.ReadAll({AppearanceNs}).value(AppearanceNs);
+    for (const auto* key : {"contrast", "reduced-motion"}) {
+      const auto value = appearance.value(key);
+      QCOMPARE(value.metaType(), QMetaType::fromType<uint>());
+      QCOMPARE(value.toUInt(), 0U);
+    }
   }
 
   void ReadUsesInjectedResolvedColorMode() {
@@ -105,11 +98,12 @@ class SettingsTests : public QObject {
     const QMap<QString, QVariantMap> all = backend.ReadAll({QStringLiteral("org.freedesktop.appearance")});
     const QVariantMap appearance = all.value(QStringLiteral("org.freedesktop.appearance"));
 
-    QCOMPARE(appearance.value(QStringLiteral("color-scheme")).value<QDBusVariant>().variant().toUInt(), 1U);
-    const auto accent = appearance.value(QStringLiteral("accent-color"))
-                            .value<QDBusVariant>()
-                            .variant()
-                            .value<SettingsPortalAccentColor>();
+    const auto scheme = appearance.value("color-scheme");
+    QCOMPARE(scheme.metaType(), QMetaType::fromType<uint>());
+    QCOMPARE(scheme.toUInt(), 1U);
+    const auto accent_value = appearance.value("accent-color");
+    QCOMPARE(accent_value.metaType(), QMetaType::fromType<SettingsPortalAccentColor>());
+    const auto accent = accent_value.value<SettingsPortalAccentColor>();
     QVERIFY(qAbs(accent.red - (0x9a / 255.0)) <= 0.001);
     QVERIFY(qAbs(accent.green - (0x8c / 255.0)) <= 0.001);
     QVERIFY(qAbs(accent.blue - (0xff / 255.0)) <= 0.001);
@@ -120,10 +114,7 @@ class SettingsTests : public QObject {
         makeAppearance(QStringLiteral("holonight-latte"), QStringLiteral("default"), Holonight::ColorMode::Light));
     const QMap<QString, QVariantMap> all = backend.ReadAll({QStringLiteral("org.freedesktop.appearance")});
     const QVariantMap appearance = all.value(QStringLiteral("org.freedesktop.appearance"));
-    const auto accent = appearance.value(QStringLiteral("accent-color"))
-                            .value<QDBusVariant>()
-                            .variant()
-                            .value<SettingsPortalAccentColor>();
+    const auto accent = appearance.value("accent-color").value<SettingsPortalAccentColor>();
 
     QVERIFY(qAbs(accent.red - (0x1e / 255.0)) <= 0.001);
     QVERIFY(qAbs(accent.green - (0x66 / 255.0)) <= 0.001);
@@ -161,22 +152,37 @@ class SettingsTests : public QObject {
     NoPresenter presenter;
     Backend backend(QDBusConnection::sessionBus(), &presenter);
     QVERIFY(backend.start());
+    const auto all = settingsCall("ReadAll", {QStringList{}});
+    QCOMPARE(all.signature(), "a{sa{sv}}");
+    const auto appearance = decode<QMap<QString, QVariantMap>>(all.arguments()[0]).value(AppearanceNs);
+    QCOMPARE(appearance.size(), 4);
     for (const auto* key : {"color-scheme", "contrast", "reduced-motion"}) {
       const auto reply = settingsCall("Read", {AppearanceNs, key});
       QCOMPARE(reply.signature(), "v");
-      QCOMPARE(reply.arguments()[0].value<QDBusVariant>().variant().metaType(), QMetaType::fromType<uint>());
+      const auto read_value = reply.arguments()[0].value<QDBusVariant>().variant();
+      const auto all_value = appearance.value(key);
+      QCOMPARE(read_value.metaType(), QMetaType::fromType<uint>());
+      QCOMPARE(all_value.metaType(), QMetaType::fromType<uint>());
+      QCOMPARE(all_value.toUInt(), read_value.toUInt());
     }
-    const auto accent = settingsCall("Read", {AppearanceNs, "accent-color"});
-    QCOMPARE(accent.arguments()[0].value<QDBusVariant>().variant().value<QDBusArgument>().currentSignature(), "(ddd)");
+    const auto accent_reply = settingsCall("Read", {AppearanceNs, "accent-color"});
+    QCOMPARE(accent_reply.signature(), "v");
+    const auto read_accent_value = accent_reply.arguments()[0].value<QDBusVariant>().variant();
+    const auto all_accent_value = appearance.value("accent-color");
+    QCOMPARE(read_accent_value.value<QDBusArgument>().currentSignature(), "(ddd)");
+    QCOMPARE(all_accent_value.metaType(), QMetaType::fromType<QDBusArgument>());
+    QCOMPARE(all_accent_value.value<QDBusArgument>().currentSignature(), "(ddd)");
+    const auto read_accent = decode<SettingsPortalAccentColor>(read_accent_value);
+    const auto all_accent = decode<SettingsPortalAccentColor>(all_accent_value);
+    QCOMPARE(all_accent.red, read_accent.red);
+    QCOMPARE(all_accent.green, read_accent.green);
+    QCOMPARE(all_accent.blue, read_accent.blue);
     for (const auto& args : {QVariantList{AppearanceNs, "missing"}, QVariantList{"other", "color-scheme"}}) {
       QCOMPARE(settingsCall("Read", args).errorName(), "org.freedesktop.portal.Error.NotFound");
     }
     QCOMPARE(settingsCall("Read", {AppearanceNs, "missing"}).errorMessage(), "Requested setting not found");
     QCOMPARE(settingsCall("Read", {"other", "color-scheme"}).errorMessage(), "Requested setting namespace not found");
     QCOMPARE(settingsCall("Read", {AppearanceNs}).errorName(), "org.freedesktop.DBus.Error.InvalidArgs");
-    const auto all = settingsCall("ReadAll", {QStringList{}});
-    QCOMPARE(all.signature(), "a{sa{sv}}");
-    QCOMPARE((decode<QMap<QString, QVariantMap>>(all.arguments()[0]).value(AppearanceNs).size()), 4);
     const auto filtered = settingsCall("ReadAll", {QStringList{"other"}});
     QVERIFY((decode<QMap<QString, QVariantMap>>(filtered.arguments()[0]).isEmpty()));
   }
