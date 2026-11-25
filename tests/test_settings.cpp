@@ -78,14 +78,12 @@ class SettingsTests : public QObject {
     const auto all = backend.ReadAll({QStringLiteral("org.freedesktop.appearance")});
     QCOMPARE(all.value(QStringLiteral("org.freedesktop.appearance"))
                  .value(QStringLiteral("contrast"))
-                 .value<QDBusVariant>()
-                 .variant()
+
                  .toUInt(),
              0U);
     QCOMPARE(all.value(QStringLiteral("org.freedesktop.appearance"))
                  .value(QStringLiteral("reduced-motion"))
-                 .value<QDBusVariant>()
-                 .variant()
+
                  .toUInt(),
              0U);
   }
@@ -105,10 +103,10 @@ class SettingsTests : public QObject {
     const QMap<QString, QVariantMap> all = backend.ReadAll({QStringLiteral("org.freedesktop.appearance")});
     const QVariantMap appearance = all.value(QStringLiteral("org.freedesktop.appearance"));
 
-    QCOMPARE(appearance.value(QStringLiteral("color-scheme")).value<QDBusVariant>().variant().toUInt(), 1U);
-    const auto accent = appearance.value(QStringLiteral("accent-color"))
-                            .value<QDBusVariant>()
-                            .variant()
+    QCOMPARE(appearance.value(QStringLiteral("color-scheme")).toUInt(), 1U);
+    const auto accent = appearance
+                            .value(QStringLiteral("accent-color"))
+
                             .value<SettingsPortalAccentColor>();
     QVERIFY(qAbs(accent.red - (0x9a / 255.0)) <= 0.001);
     QVERIFY(qAbs(accent.green - (0x8c / 255.0)) <= 0.001);
@@ -120,9 +118,9 @@ class SettingsTests : public QObject {
         makeAppearance(QStringLiteral("holonight-latte"), QStringLiteral("default"), Holonight::ColorMode::Light));
     const QMap<QString, QVariantMap> all = backend.ReadAll({QStringLiteral("org.freedesktop.appearance")});
     const QVariantMap appearance = all.value(QStringLiteral("org.freedesktop.appearance"));
-    const auto accent = appearance.value(QStringLiteral("accent-color"))
-                            .value<QDBusVariant>()
-                            .variant()
+    const auto accent = appearance
+                            .value(QStringLiteral("accent-color"))
+
                             .value<SettingsPortalAccentColor>();
 
     QVERIFY(qAbs(accent.red - (0x1e / 255.0)) <= 0.001);
@@ -176,7 +174,12 @@ class SettingsTests : public QObject {
     QCOMPARE(settingsCall("Read", {AppearanceNs}).errorName(), "org.freedesktop.DBus.Error.InvalidArgs");
     const auto all = settingsCall("ReadAll", {QStringList{}});
     QCOMPARE(all.signature(), "a{sa{sv}}");
-    QCOMPARE((decode<QMap<QString, QVariantMap>>(all.arguments()[0]).value(AppearanceNs).size()), 4);
+    const auto appearance = decode<QMap<QString, QVariantMap>>(all.arguments()[0]).value(AppearanceNs);
+    QCOMPARE(appearance.size(), 4);
+    for (const auto* key : {"color-scheme", "contrast", "reduced-motion"}) {
+      QCOMPARE(appearance.value(key).metaType(), QMetaType::fromType<uint>());
+    }
+    QCOMPARE(appearance.value("accent-color").value<QDBusArgument>().currentSignature(), "(ddd)");
     const auto filtered = settingsCall("ReadAll", {QStringList{"other"}});
     QVERIFY((decode<QMap<QString, QVariantMap>>(filtered.arguments()[0]).isEmpty()));
   }

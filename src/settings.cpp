@@ -111,10 +111,10 @@ QDBusVariant SettingsPortalBackend::variantForAccentColor(const QColor& color) {
 
 QVariantMap SettingsPortalBackend::appearanceMap(const Values& values) {
   QVariantMap map;
-  map.insert(QLatin1String(kColorSchemeKey), QVariant::fromValue(variantForColorScheme(values.color_scheme)));
-  map.insert(QLatin1String(kAccentColorKey), QVariant::fromValue(variantForAccentColor(values.accent_color)));
-  map.insert(QLatin1String(kContrastKey), QVariant::fromValue(QDBusVariant{QVariant::fromValue(0U)}));
-  map.insert(QLatin1String(kReducedMotionKey), QVariant::fromValue(QDBusVariant{QVariant::fromValue(0U)}));
+  map.insert(QLatin1String(kColorSchemeKey), variantForColorScheme(values.color_scheme).variant());
+  map.insert(QLatin1String(kAccentColorKey), variantForAccentColor(values.accent_color).variant());
+  map.insert(QLatin1String(kContrastKey), QVariant::fromValue(0U));
+  map.insert(QLatin1String(kReducedMotionKey), QVariant::fromValue(0U));
   return map;
 }
 

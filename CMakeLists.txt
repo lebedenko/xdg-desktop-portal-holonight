@@ -22,6 +22,11 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Quick Qml QuickControls2 DBus Concurrent)
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/xdg-desktop-portal-holonight.qt-build"
+  CONTENT "${Qt6_VERSION}\n$<TARGET_SONAME_FILE:Qt6::Core>\n")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/xdg-desktop-portal-holonight.qt-build"
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/holonight/qt-build")
+
 find_package(Qt6 ${Qt6_VERSION} EXACT REQUIRED COMPONENTS GuiPrivate)
 qt_standard_project_setup(REQUIRES 6.11)
 find_package(HolonightFileBrowser CONFIG REQUIRED COMPONENTS Core Quick Search Preview PreviewQuick)
