@@ -47,5 +47,7 @@ patterned references. Compare the Flatpak export and preview for an arrow
 across a mixed-scale seam, then check Escape and PickColor.
 
 The review requires no compositor-specific rules. Acquisition currently
-depends on Hyprland monitor metadata. Sway and labwc require a compatible
-acquisition provider and native validation before routing is enabled there.
+uses the capture package’s Hyprland or wlroots layout adapter. Native acceptance
+on Hyprland, Sway and labwc gates default routing.
+The opt-in [Access backend](access.md) can handle the stock broker's separate
+permission prompt before acquisition.

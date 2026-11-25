@@ -12,20 +12,24 @@ class QImage;
 
 namespace Portal {
 class ScreenshotRequest;
+class AccessPortal;
 
 class ScreenshotPortal final : public QObject {
  public:
   enum class Target { Desktop, Area, Choice, Color };
   using ImageResult = std::function<void(const QImage&)>;
   using ColorResult = std::function<void(const QColor&)>;
-  using EndReview = std::function<void(uint)>;
+  enum class ReviewOutcome { Canceled, Failed };
+  using EndReview = std::function<void(ReviewOutcome)>;
   using Capture = std::function<void(ImageResult)>;
   using Review = std::function<void(Target, const QString&, const QImage&, ImageResult, ColorResult, EndReview)>;
 
   explicit ScreenshotPortal(Capture capture = {}, Review review = {});
   ~ScreenshotPortal() override;
   static QString introspection();
-  bool handleMessage(const QDBusMessage& message, QDBusConnection connection, bool stopping);
+  bool handleMessage(const QDBusMessage& message, QDBusConnection connection, bool stopping,
+                     AccessPortal* access = nullptr);
+  bool active() const;
   void shutdown();
 
  private:

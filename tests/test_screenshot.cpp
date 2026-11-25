@@ -207,13 +207,15 @@ class ScreenshotTest final : public QObject {
 
   void closeCancels_data() {
     QTest::addColumn<bool>("reviewing");
-    QTest::newRow("acquisition") << false;
-    QTest::newRow("review") << true;
+    QTest::addColumn<QVariantMap>("options");
+    QTest::newRow("acquisition") << false << QVariantMap{};
+    QTest::newRow("review") << true << QVariantMap{};
   }
 
   void closeCancels() {
     QFETCH(bool, reviewing);
-    auto pending = call(broker_, "Screenshot", {});
+    QFETCH(QVariantMap, options);
+    auto pending = call(broker_, "Screenshot", options);
     QTRY_COMPARE(desktop_->captureCount, 1);
     if (reviewing) {
       desktop_->acquired(pixels());
@@ -234,7 +236,7 @@ class ScreenshotTest final : public QObject {
     desktop_->acquired(pixels());
     if (reviewing) {
       desktop_->share(pixels());
-      desktop_->endReview(2);
+      desktop_->endReview(ScreenshotPortal::ReviewOutcome::Failed);
     } else {
       QVERIFY(!desktop_->reviewTarget);
     }
@@ -244,17 +246,20 @@ class ScreenshotTest final : public QObject {
 
   void reviewEndsWithoutDisclosure_data() {
     QTest::addColumn<uint>("response");
-    QTest::newRow("cancel") << 1U;
-    QTest::newRow("layout failure") << 2U;
+    QTest::addColumn<QVariantMap>("options");
+    QTest::newRow("cancel") << 1U << QVariantMap{};
+    QTest::newRow("layout failure") << 2U << QVariantMap{};
   }
 
   void reviewEndsWithoutDisclosure() {
     QFETCH(uint, response);
-    auto pending = call(broker_, "Screenshot", {});
+    QFETCH(QVariantMap, options);
+    auto pending = call(broker_, "Screenshot", options);
     QTRY_COMPARE(desktop_->captureCount, 1);
     desktop_->acquired(pixels());
     QVERIFY(desktop_->endReview);
-    desktop_->endReview(response);
+    desktop_->endReview(response == 1 ? ScreenshotPortal::ReviewOutcome::Canceled
+                                      : ScreenshotPortal::ReviewOutcome::Failed);
     desktop_->share(pixels());
     QTRY_VERIFY(pending.isFinished());
     QCOMPARE(pending.reply().arguments().value(0).toUInt(), response);
@@ -273,8 +278,17 @@ class ScreenshotTest final : public QObject {
     QTRY_VERIFY(QDir(runtime_.path()).isEmpty());
   }
 
+  void shutdownBeforePublicationKeepsNoPng_data() {
+    QTest::addColumn<bool>("staged");
+    QTest::addColumn<QVariantMap>("options");
+    QTest::newRow("encoded") << false << QVariantMap{};
+    QTest::newRow("staged") << true << QVariantMap{};
+  }
+
   void shutdownBeforePublicationKeepsNoPng() {
-    auto pending = call(broker_, "Screenshot", {});
+    QFETCH(bool, staged);
+    QFETCH(QVariantMap, options);
+    auto pending = call(broker_, "Screenshot", options);
     QTRY_COMPARE(desktop_->captureCount, 1);
     desktop_->acquired(pixels());
     QVERIFY(desktop_->share);
@@ -285,6 +299,13 @@ class ScreenshotTest final : public QObject {
     QCoreApplication::sendPostedEvents(request, QEvent::MetaCall);
     QVERIFY(!pending.isFinished());
     QVERIFY(QDir(runtime_.path()).isEmpty());
+    if (staged) {
+      QCoreApplication::sendPostedEvents(request, QEvent::MetaCall);
+      const auto directories = QDir(runtime_.path()).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+      QCOMPARE(directories.size(), 1);
+      QVERIFY(!QFile::exists(QDir(runtime_.path()).filePath(directories.first() + "/Screenshot.png")));
+      QVERIFY(!pending.isFinished());
+    }
     desktop_->portal.shutdown();
     QTRY_VERIFY(pending.isFinished());
     QCOMPARE(pending.reply().arguments().value(0).toUInt(), 2U);
@@ -292,8 +313,14 @@ class ScreenshotTest final : public QObject {
     QVERIFY(QDir(runtime_.path()).isEmpty());
   }
 
+  void ownerLossKeepsNoPng_data() {
+    QTest::addColumn<QVariantMap>("options");
+    QTest::newRow("legacy") << QVariantMap{};
+  }
+
   void ownerLossKeepsNoPng() {
-    auto pending = call(broker_, "Screenshot", {});
+    QFETCH(QVariantMap, options);
+    auto pending = call(broker_, "Screenshot", options);
     QTRY_COMPARE(desktop_->captureCount, 1);
     desktop_->acquired(pixels());
     QVERIFY(desktop_->share);

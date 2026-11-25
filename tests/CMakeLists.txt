@@ -13,7 +13,7 @@ set_tests_properties(portal-tests PROPERTIES TIMEOUT 60 ENVIRONMENT
   "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QML_IMPORT_PATH=${runtime_qml}")
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME portal-staged-activation COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check-install.py
-  ${PROJECT_BINARY_DIR} $<TARGET_FILE:portal-tests> ${HOLONIGHT_PORTAL_SCREENSHOT})
+  ${PROJECT_BINARY_DIR} $<TARGET_FILE:portal-tests> ${HOLONIGHT_PORTAL_SCREENSHOT} ${HOLONIGHT_PORTAL_ACCESS})
 set_tests_properties(portal-staged-activation PROPERTIES TIMEOUT 30 ENVIRONMENT
   "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QML_IMPORT_PATH=${runtime_qml};LD_LIBRARY_PATH=$<TARGET_FILE_DIR:HolonightFileBrowser::Quick>")
 qt_add_executable(portal-native-probe native_probe.cpp demo_controller.cpp demo_controller.h)
@@ -60,4 +60,16 @@ if(HOLONIGHT_PORTAL_SCREENSHOT)
   add_test(NAME portal-screenshot-tests COMMAND ${DBUS_RUN_SESSION}
     --config-file=${CMAKE_CURRENT_SOURCE_DIR}/dbus-session.conf -- $<TARGET_FILE:portal-screenshot-tests>)
   set_tests_properties(portal-screenshot-tests PROPERTIES TIMEOUT 30)
+endif()
+
+if(HOLONIGHT_PORTAL_ACCESS)
+  add_executable(portal-access-tests test_access.cpp)
+  target_link_libraries(portal-access-tests PRIVATE portal-core Qt6::Test Qt6::Quick Qt6::QuickControls2)
+  qt_add_resources(portal-access-tests access_card PREFIX /qt/qml/HolonightPortal BASE ${PROJECT_SOURCE_DIR}/qml
+    FILES ${PROJECT_SOURCE_DIR}/qml/AccessCard.qml)
+  target_compile_options(portal-access-tests PRIVATE -Wall -Wextra -Wpedantic)
+  add_test(NAME portal-access-tests COMMAND ${DBUS_RUN_SESSION}
+    --config-file=${CMAKE_CURRENT_SOURCE_DIR}/dbus-session.conf -- $<TARGET_FILE:portal-access-tests>)
+  set_tests_properties(portal-access-tests PROPERTIES TIMEOUT 30 ENVIRONMENT
+    "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QML_IMPORT_PATH=${runtime_qml}")
 endif()

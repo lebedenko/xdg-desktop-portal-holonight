@@ -12,6 +12,7 @@ def main():
     build = Path(sys.argv[1]).resolve()
     tests = Path(sys.argv[2]).resolve()
     screenshot_enabled = len(sys.argv) > 3 and sys.argv[3] == "ON"
+    access_enabled = len(sys.argv) > 4 and sys.argv[4] == "ON"
     with tempfile.TemporaryDirectory(prefix="portal-install-") as directory:
         stage = Path(directory)
         env = os.environ.copy()
@@ -20,6 +21,14 @@ def main():
         services = list(stage.rglob("org.freedesktop.impl.portal.desktop.holonight.service"))
         descriptors = list(stage.rglob("holonight.portal"))
         assert len(services) == len(descriptors) == 1, "missing or duplicate activation payload"
+        access_descriptors = list(stage.rglob("holonight-access.portal"))
+        assert len(access_descriptors) == int(access_enabled), "unexpected Access payload"
+        if access_enabled:
+            assert access_descriptors[0].read_text().splitlines() == [
+                "[portal]",
+                "DBusName=org.freedesktop.impl.portal.desktop.holonight",
+                "Interfaces=org.freedesktop.impl.portal.Access;",
+            ]
         service = services[0]
         descriptor = descriptors[0]
         command = next(line.removeprefix("Exec=") for line in service.read_text().splitlines() if line.startswith("Exec="))

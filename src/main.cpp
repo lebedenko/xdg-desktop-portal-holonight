@@ -25,7 +25,7 @@ void terminate(int /*signal*/) {
 }
 }  // namespace
 int main(int argc, char** argv) {
-#ifdef HOLONIGHT_PORTAL_SCREENSHOT
+#if defined(HOLONIGHT_PORTAL_SCREENSHOT) || defined(HOLONIGHT_PORTAL_ACCESS)
   qputenv("QT_WAYLAND_USE_BYPASSWINDOWMANAGERHINT", "1");
   // The layer-shell singleton releases its Wayland proxies during static destruction.
   static int appArgc = argc;

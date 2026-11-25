@@ -57,7 +57,7 @@ qt_add_qml_module(portal-core URI HolonightPortal.Private VERSION 1.0 NO_PLUGIN
   SOURCES src/wire.cpp src/filesystem.cpp src/controller.cpp src/controller.h src/backend.cpp src/settings.cpp src/settings.h)
 target_include_directories(portal-core PUBLIC src)
 target_link_libraries(portal-core PUBLIC HolonightQt::Appearance HolonightQt::ThemeCatalog Qt6::DBus Qt6::Concurrent HolonightFileBrowser::Preview HolonightFileBrowser::Search HolonightSearch::Search)
-option(HOLONIGHT_PORTAL_SCREENSHOT "Enable the Hyprland Screenshot and PickColor backend" OFF)
+option(HOLONIGHT_PORTAL_SCREENSHOT "Enable the Wayland Screenshot and PickColor backend" OFF)
 set(SCREENSHOT_INTERFACE "")
 if(HOLONIGHT_PORTAL_SCREENSHOT)
   find_package(HolonightScreenshot CONFIG REQUIRED)
@@ -65,6 +65,23 @@ if(HOLONIGHT_PORTAL_SCREENSHOT)
   target_link_libraries(portal-core PRIVATE HolonightScreenshot::Capture)
   target_compile_definitions(portal-core PUBLIC HOLONIGHT_PORTAL_SCREENSHOT)
   set(SCREENSHOT_INTERFACE "org.freedesktop.impl.portal.Screenshot;")
+endif()
+option(HOLONIGHT_PORTAL_ACCESS "Enable the Wayland Access backend" OFF)
+set(access_qml)
+if(HOLONIGHT_PORTAL_ACCESS)
+  set(presentation_xml "${protocols_dir}/stable/presentation-time/presentation-time.xml")
+  add_custom_command(OUTPUT presentation-time-client.h presentation-time.c
+    COMMAND ${WAYLAND_SCANNER} client-header ${presentation_xml} presentation-time-client.h
+    COMMAND ${WAYLAND_SCANNER} private-code ${presentation_xml} presentation-time.c
+    DEPENDS ${presentation_xml} VERBATIM)
+  target_sources(portal-core PRIVATE src/access.h src/access.cpp src/access_layer.cpp
+    presentation-time-client.h presentation-time.c)
+  target_include_directories(portal-core PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+  target_link_libraries(portal-core PRIVATE HolonightQt::Wayland Qt6::GuiPrivate PkgConfig::WaylandClient)
+  target_compile_definitions(portal-core PUBLIC HOLONIGHT_PORTAL_ACCESS)
+  set(access_qml qml/AccessCard.qml)
+  set_source_files_properties(${access_qml} PROPERTIES QT_RESOURCE_ALIAS AccessCard.qml)
+  install(FILES packaging/holonight-access.portal DESTINATION ${CMAKE_INSTALL_DATADIR}/xdg-desktop-portal/portals)
 endif()
 add_library(portal-presentation STATIC src/presenter.cpp)
 target_link_libraries(portal-presentation PUBLIC portal-core Qt6::Quick HolonightFileBrowser::Quick HolonightFileBrowser::PreviewQuick
@@ -76,7 +93,7 @@ qt_add_executable(xdg-desktop-portal-holonight src/main.cpp)
 set_source_files_properties(qml/Chooser.qml PROPERTIES QT_RESOURCE_ALIAS Chooser.qml)
 qt_add_qml_module(xdg-desktop-portal-holonight URI HolonightPortal VERSION 1.0
   RESOURCE_PREFIX /qt/qml IMPORT_PATH ${CMAKE_CURRENT_BINARY_DIR}/qml ${QML_IMPORT_PATH}
-  QML_FILES qml/Chooser.qml NO_IMPORT_SCAN)
+  QML_FILES qml/Chooser.qml ${access_qml} NO_IMPORT_SCAN)
 target_link_libraries(xdg-desktop-portal-holonight PRIVATE portal-presentation Qt6::QuickControls2)
 target_compile_options(xdg-desktop-portal-holonight PRIVATE -Wall -Wextra -Wpedantic)
 install(TARGETS xdg-desktop-portal-holonight RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR})

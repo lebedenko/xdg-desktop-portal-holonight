@@ -1,6 +1,9 @@
 #pragma once
 #include "controller.h"
 #include "settings.h"
+#ifdef HOLONIGHT_PORTAL_ACCESS
+#include "access.h"
+#endif
 #ifdef HOLONIGHT_PORTAL_SCREENSHOT
 #include "screenshot.h"
 #endif
@@ -73,6 +76,9 @@ class Backend : public QDBusVirtualObject {
   SettingsPortalBackend settings_;
 #ifdef HOLONIGHT_PORTAL_SCREENSHOT
   ScreenshotPortal screenshot_;
+#endif
+#ifdef HOLONIGHT_PORTAL_ACCESS
+  AccessPortal access_;
 #endif
   bool object_registered_ = false;
   bool service_registered_ = false;

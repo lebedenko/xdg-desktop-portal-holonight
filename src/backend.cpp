@@ -95,6 +95,9 @@ void Backend::shutdown() {
 #ifdef HOLONIGHT_PORTAL_SCREENSHOT
   screenshot_.shutdown();
 #endif
+#ifdef HOLONIGHT_PORTAL_ACCESS
+  access_.shutdown();
+#endif
   const auto requests = requests_.values();
   for (auto* request : requests) {
     request->complete(2, {});
@@ -131,11 +134,29 @@ QString Backend::introspect(const QString& /*path*/) const {
 #ifdef HOLONIGHT_PORTAL_SCREENSHOT
   xml += ScreenshotPortal::introspection();
 #endif
+#ifdef HOLONIGHT_PORTAL_ACCESS
+  xml += AccessPortal::introspection();
+#endif
   return xml;
 }
 bool Backend::handleMessage(const QDBusMessage& message, const QDBusConnection& connection) {
 #ifdef HOLONIGHT_PORTAL_SCREENSHOT
-  if (screenshot_.handleMessage(message, connection, stopping_)) {
+#ifdef HOLONIGHT_PORTAL_ACCESS
+  auto* access = &access_;
+#else
+  AccessPortal* access = nullptr;
+#endif
+  if (screenshot_.handleMessage(message, connection, stopping_, access)) {
+    return true;
+  }
+#endif
+#ifdef HOLONIGHT_PORTAL_ACCESS
+#ifdef HOLONIGHT_PORTAL_SCREENSHOT
+  const bool captureActive = screenshot_.active();
+#else
+  const bool captureActive = false;
+#endif
+  if (access_.handleMessage(message, connection, stopping_, captureActive)) {
     return true;
   }
 #endif

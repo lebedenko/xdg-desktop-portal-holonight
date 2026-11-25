@@ -1,6 +1,9 @@
 #include "screenshot.h"
 
 #include "backend.h"
+#ifdef HOLONIGHT_PORTAL_ACCESS
+#include "access.h"
+#endif
 #include "filesystem.h"
 #include "wire.h"
 
@@ -30,6 +33,9 @@ constexpr auto Broker = "org.freedesktop.portal.Desktop";
 constexpr auto RequestInterface = "org.freedesktop.impl.portal.Request";
 
 using Target = ScreenshotPortal::Target;
+using ReviewOutcome = ScreenshotPortal::ReviewOutcome;
+
+constexpr uint Version = 3;
 
 struct CaptureOptions {
   Target target;
@@ -109,7 +115,8 @@ class ScreenshotRequest final : public QDBusVirtualObject {
     return connection.send(message.createReply());
   }
 
-  void start() {
+  void start(std::function<void()> acquisitionDone) {
+    acquisitionDone_ = std::move(acquisitionDone);
     if (!isBroker(connection_, call_.service())) {
       finish(1);
       return;
@@ -133,6 +140,8 @@ class ScreenshotRequest final : public QDBusVirtualObject {
     for (auto* screen : QGuiApplication::screens()) {
       connect(screen, &QScreen::geometryChanged, this, layoutChanged);
       connect(screen, &QScreen::orientationChanged, this, layoutChanged);
+      connect(screen, &QScreen::refreshRateChanged, this, layoutChanged);
+      connect(screen, &QScreen::physicalDotsPerInchChanged, this, layoutChanged);
     }
     acquisition_ = std::make_unique<screenshot::GrimAcquisition>();
     controller_ = std::make_unique<screenshot::CaptureController>(*acquisition_, std::chrono::milliseconds(0),
@@ -148,6 +157,8 @@ class ScreenshotRequest final : public QDBusVirtualObject {
     stage_ = Stage::Finished;
     raw_ = {};
     encoded_.clear();
+    publicationFile_.reset();
+    publicationDirectory_.reset();
     frozen_.reset();
     if (controller_) {
       controller_->cancel();
@@ -158,6 +169,7 @@ class ScreenshotRequest final : public QDBusVirtualObject {
     if (acquisition_) {
       acquisition_->cancel();
     }
+    finishAcquisition();
     connection_.unregisterObject(handle_);
     if (response == 0 && !isBroker(connection_, call_.service())) {
       response = 1;
@@ -171,6 +183,12 @@ class ScreenshotRequest final : public QDBusVirtualObject {
  private:
   enum class Stage { Acquiring, Reviewing, Encoding, Publishing, Finished };
 
+  void finishAcquisition() {
+    if (auto done = std::exchange(acquisitionDone_, {})) {
+      done();
+    }
+  }
+
   void captured(const screenshot::CaptureFrame& frame) {
     if (stage_ != Stage::Acquiring) {
       return;
@@ -180,6 +198,7 @@ class ScreenshotRequest final : public QDBusVirtualObject {
       QMetaObject::invokeMethod(this, [this] { finish(1); }, Qt::QueuedConnection);
       return;
     }
+    finishAcquisition();
     if (frame.image().isNull()) {
       finish(2);
       return;
@@ -205,9 +224,9 @@ class ScreenshotRequest final : public QDBusVirtualObject {
               request->pick(color);
             }
           },
-          [request = QPointer(this)](uint response) {
+          [request = QPointer(this)](ReviewOutcome outcome) {
             if (request && request->stage_ == Stage::Reviewing) {
-              request->finish(response == 1 ? 1 : 2);
+              request->finish(outcome == ReviewOutcome::Canceled ? 1 : 2);
             }
           });
       return;
@@ -285,19 +304,36 @@ class ScreenshotRequest final : public QDBusVirtualObject {
       finish(2);
       return;
     }
-    QTemporaryDir directory(QDir(runtime).filePath("holonight-screenshot-XXXXXX"));
-    if (!directory.isValid()) {
+    publicationDirectory_ = std::make_unique<QTemporaryDir>(QDir(runtime).filePath("holonight-screenshot-XXXXXX"));
+    if (!publicationDirectory_->isValid()) {
       finish(2);
       return;
     }
-    const auto png = directory.filePath("Screenshot.png");
-    QSaveFile file(png);
-    if (!file.open(QIODevice::WriteOnly) || file.write(encoded_) != encoded_.size() || !file.commit()) {
+    publicationFile_ = std::make_unique<QSaveFile>(publicationDirectory_->filePath("Screenshot.png"));
+    if (!publicationFile_->open(QIODevice::WriteOnly) || publicationFile_->write(encoded_) != encoded_.size()) {
       finish(2);
       return;
     }
-    if (finish(0, {{"uri", localUri(QFile::encodeName(png))}})) {
-      directory.setAutoRemove(false);
+    encoded_.clear();
+    QMetaObject::invokeMethod(this, [this] { commitPublication(); }, Qt::QueuedConnection);
+  }
+
+  void commitPublication() {
+    if (stage_ != Stage::Publishing) {
+      return;
+    }
+    if (!isBroker(connection_, call_.service())) {
+      finish(1);
+      return;
+    }
+    if (!publicationFile_->commit()) {
+      finish(2);
+      return;
+    }
+    QVariantMap results{{"uri", localUri(QFile::encodeName(publicationFile_->fileName()))}};
+    auto directory = std::move(publicationDirectory_);
+    if (finish(0, results)) {
+      directory->setAutoRemove(false);
     }
   }
 
@@ -306,6 +342,7 @@ class ScreenshotRequest final : public QDBusVirtualObject {
   QString handle_;
   CaptureOptions options_;
   std::function<void()> retired_;
+  std::function<void()> acquisitionDone_;
   ScreenshotPortal::Capture capture_;
   ScreenshotPortal::Review review_;
   QDBusServiceWatcher broker_;
@@ -315,6 +352,8 @@ class ScreenshotRequest final : public QDBusVirtualObject {
   std::optional<screenshot::CaptureFrame> frozen_;
   QImage raw_;
   QByteArray encoded_;
+  std::unique_ptr<QTemporaryDir> publicationDirectory_;
+  std::unique_ptr<QSaveFile> publicationFile_;
   Stage stage_ = Stage::Acquiring;
 };
 
@@ -341,10 +380,11 @@ QString ScreenshotPortal::introspection() {
   return xml + "</interface>";
 }
 
-bool ScreenshotPortal::handleMessage(const QDBusMessage& message, QDBusConnection connection, bool stopping) {
+bool ScreenshotPortal::handleMessage(const QDBusMessage& message, QDBusConnection connection, bool stopping,
+                                     [[maybe_unused]] AccessPortal* access) {
   const auto args = message.arguments();
   if (message.interface() == "org.freedesktop.DBus.Properties" && !args.isEmpty() && args[0].toString() == Interface) {
-    const QVariantMap properties{{"version", 3U}, {"AvailableTargets", 5U}};
+    const QVariantMap properties{{"version", Version}, {"AvailableTargets", 5U}};
     if (message.member() == "GetAll" && message.signature() == "s") {
       return connection.send(message.createReply(QVariant::fromValue(properties)));
     }
@@ -377,6 +417,12 @@ bool ScreenshotPortal::handleMessage(const QDBusMessage& message, QDBusConnectio
   if (!options || stopping || active_ || handle == DesktopPath || handle == "/") {
     return reply(connection, message, 2);
   }
+#ifdef HOLONIGHT_PORTAL_ACCESS
+  if (access && access->blocksCapture()) {
+    return connection.send(
+        message.createErrorReply("org.holonight.Portal.Error.Busy", "An Access dialog is active. Retry shortly."));
+  }
+#endif
   auto* request =
       new ScreenshotRequest(connection, message, handle, *options, [this] { active_.clear(); }, capture_, review_);
   if (!connection.registerVirtualObject(handle, request)) {
@@ -386,9 +432,17 @@ bool ScreenshotPortal::handleMessage(const QDBusMessage& message, QDBusConnectio
   message.setDelayedReply(true);
   request->setParent(this);
   active_ = request;
-  request->start();
+  std::function<void()> acquisitionDone;
+#ifdef HOLONIGHT_PORTAL_ACCESS
+  if (access && !pickColor) {
+    acquisitionDone = access->matchCapture(message.service(), handle);
+  }
+#endif
+  request->start(std::move(acquisitionDone));
   return true;
 }
+
+bool ScreenshotPortal::active() const { return !active_.isNull(); }
 
 void ScreenshotPortal::shutdown() {
   if (active_) {

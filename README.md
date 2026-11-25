@@ -63,6 +63,30 @@ configuration manually; no compatibility alias is installed. The umbrella instal
 transfers unchanged descriptor ownership and preserves modified legacy files.
 See [the local design](docs/sdd/unified-backend/DESIGN.md).
 
+## Staged Screenshot and PickColor
+
+Build against the installed `HolonightScreenshot::Capture` package with
+`-DHOLONIGHT_PORTAL_SCREENSHOT=ON`. The stock broker manages screenshot
+permissions and document export. See the [Screenshot design](docs/sdd/screenshot.md).
+
+## Staged Access dialog
+
+Build with `-DHOLONIGHT_PORTAL_ACCESS=ON` to install the Access descriptor.
+The option defaults to off. In the session's active `portals.conf` (or
+desktop-specific `<desktop>-portals.conf`), set these entries under `[preferred]`
+and start a new session so the stock broker reads them.
+
+```ini
+org.freedesktop.impl.portal.Access=holonight-access
+org.freedesktop.impl.portal.Screenshot=holonight
+```
+
+Access routing also applies to other prompts the broker routes through
+`org.freedesktop.impl.portal.Access`. The centered layer surface is placed on
+the primary output independently of the supplied parent window. Restore the prior
+session preference to switch Access back to its previous backend. See the
+[Access design and rollout gate](docs/sdd/access.md).
+
 ## Manual native checks
 
 ```sh
