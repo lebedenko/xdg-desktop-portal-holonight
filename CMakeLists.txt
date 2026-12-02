@@ -85,6 +85,9 @@ if(HOLONIGHT_PORTAL_ACCESS)
     DEPENDS ${presentation_xml} VERBATIM)
   target_sources(portal-core PRIVATE src/access.h src/access.cpp src/access_layer.cpp
     presentation-time-client.h presentation-time.c)
+  qt_wrap_cpp(portal-core src/access_layer.cpp
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/access.h"
+      "${CMAKE_CURRENT_BINARY_DIR}/presentation-time-client.h")
   target_include_directories(portal-core PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
   target_link_libraries(portal-core PRIVATE HolonightQt::Wayland Qt6::GuiPrivate PkgConfig::WaylandClient)
   target_compile_definitions(portal-core PUBLIC HOLONIGHT_PORTAL_ACCESS)

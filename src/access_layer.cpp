@@ -311,4 +311,4 @@ class LayerAccessDialog final : public AccessDialog {
 std::unique_ptr<AccessDialog> makeLayerAccessDialog() { return std::make_unique<LayerAccessDialog>(); }
 }  // namespace Portal
 
-#include "access_layer.moc"
+#include "src/access_layer.moc"
