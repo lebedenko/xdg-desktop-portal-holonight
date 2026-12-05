@@ -107,6 +107,19 @@ bool renderedRowsMatch(QQuickItem* content, const QStringList& expected, const Q
   }
   return expected.isEmpty() ? delegates == 0 : delegates > 0;
 }
+void verifyReopenedDirectoryKeyboard(QQuickWindow* window, QQuickItem* listing, Controller& controller) {
+  auto* content = window->contentItem();
+  QTRY_COMPARE(listing->property("count").toInt(), 2);
+  QTRY_VERIFY(findEntry(content, "b"));
+  QQuickItem* entry = nullptr;
+  QTRY_VERIFY((entry = findEntry(content, "a")));
+  entry->forceActiveFocus();
+  QVERIFY(QMetaObject::invokeMethod(entry, "clicked"));
+  QTRY_VERIFY(listing->hasActiveFocus());
+  QTRY_COMPARE(listing->property("currentIndex").toInt(), findRow(controller, "a"));
+  QTest::keyClick(window, Qt::Key_Down);
+  QCOMPARE(controller.cursor(), findRow(controller, "b"));
+}
 class TestSurfaceRole : public QObject {
   Q_OBJECT
  public:
@@ -1499,12 +1512,7 @@ class PortalTests : public QObject {
     QTRY_COMPARE(controller.location(), temp.filePath("child"));
     QTRY_VERIFY(!controller.busy());
     QVERIFY(controller.explanation().isEmpty());
-    QTRY_VERIFY((entry = findEntry(content, "a")));
-    entry->forceActiveFocus();
-    QVERIFY(QMetaObject::invokeMethod(entry, "clicked"));
-    QTRY_VERIFY(listing->hasActiveFocus());
-    QTest::keyClick(window, Qt::Key_Down);
-    QCOMPARE(controller.cursor(), findRow(controller, "b"));
+    verifyReopenedDirectoryKeyboard(window, listing, controller);
     presenter.close(&controller);
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   }
