@@ -1120,6 +1120,48 @@ class PortalTests : public QObject {
     backend.shutdown();
   }
 
+  void isolatedSvgValidationAndGeometry() {
+    QVERIFY2(!acceptanceRuntime.isEmpty(), "Explicit --image-runtime required");
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto write = [&](const QString& name, const QByteArray& body) {
+      QFile file(directory.filePath(name));
+      const QByteArray svg = "<svg xmlns='http://www.w3.org/2000/svg' width='7.5' height='3.5'>" + body + "</svg>";
+      return file.open(QIODevice::WriteOnly) && file.write(svg) == svg.size() && file.flush();
+    };
+    QVERIFY(write("vector.svg", "<rect width='8' height='4' fill='green'/>"));
+    QVERIFY(write("linked.svg", "<image href='local.png'/>"));
+    QVERIFY(write("remote.svg", "<image href='https://example.invalid/remote.png'/>"));
+
+    std::atomic_int cacheChecks = 0;
+    Controller controller(folderOptions(QFile::encodeName(directory.path())),
+                          HolonightFileBrowser::ImageRuntimeOptions{acceptanceRuntime});
+    QTRY_VERIFY(!controller.busy());
+    auto* preview = controller.preview();
+    PreviewServiceTestAccess::stage(*preview, [&](ThumbnailService::Stage stage) {
+      if (stage == ThumbnailService::Stage::CacheInspect) {
+        ++cacheChecks;
+      }
+    });
+    preview->setRequestedSize(PreviewService::PreviewConsumer::Pane, {1375, 1375});
+    const auto vector = findRow(controller, "vector.svg");
+    QVERIFY(vector >= 0);
+    controller.select(vector);
+    QTRY_VERIFY_WITH_TIMEOUT(preview->hasImage(), 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(preview->image().size(), QSize(1375, 642), 5000);
+    QCOMPARE(preview->documentSize(), QSizeF(7.5, 3.5));
+
+    for (const auto* name : {"linked.svg", "remote.svg"}) {
+      const auto before = cacheChecks.load();
+      const auto row = findRow(controller, name);
+      QVERIFY(row >= 0);
+      controller.select(row);
+      QTRY_COMPARE_WITH_TIMEOUT(preview->previewErrorKind(), PreviewService::PreviewErrorKind::Unsupported, 5000);
+      QVERIFY(!preview->hasImage());
+      QCOMPARE(cacheChecks.load(), before);
+    }
+  }
+
   void isolatedPreviewErrors() {
     if (acceptanceRuntime.isEmpty()) {
       QFAIL("Explicit --image-runtime required");

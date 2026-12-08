@@ -47,6 +47,7 @@
     "previewFollowsCursorAndCancellation",
     "previewRetiresAfterRequestDestruction",
     "isolatedPreviewPresentation",
-    "isolatedPreviewErrors"
+    "isolatedPreviewErrors",
+    "isolatedSvgValidationAndGeometry"
   ]
 }
