@@ -13,15 +13,15 @@
   },
   {
     "name": "holonight-images",
-    "revision": "928f281586686a67584d610cd3b2a1468536c185"
+    "revision": "d57249000dfeaa023b17fcf23c154014da4bcfc5"
   },
   {
     "name": "holonight-thumbnails",
-    "revision": "945aedf4256c0d2e6c358c2fa3cee8e49316c651"
+    "revision": "bed2a412f645970a3e95a108090ecd43e92f2dd2"
   },
   {
     "name": "holonight-file-browser",
-    "revision": "dc675f68c691209b2e0e32fa20d9af1ccb30936c",
+    "revision": "ead90b8c03c76ada6a8caa09682219404450044b",
     "options": [
       "-DBUILD_FILE_BROWSER_STORAGE=OFF",
       "-DBUILD_FILE_BROWSER_MARKDOWN=OFF"

@@ -1083,8 +1083,8 @@ class PortalTests : public QObject {
         const auto row = findRow(*controller, name);
         QVERIFY(row >= 0);
         controller->select(row);
-        QTRY_VERIFY_WITH_TIMEOUT(!controller->preview()->busy(), 5000);
-        QVERIFY2(controller->preview()->hasImage(), qPrintable(controller->preview()->previewErrorMessage()));
+        QTRY_VERIFY2_WITH_TIMEOUT(!controller->preview()->busy() && controller->preview()->hasImage(),
+                                  qPrintable(controller->preview()->previewErrorMessage()), 5000);
         QTRY_VERIFY(rendered(color));
         if (QString::fromUtf8(name).endsWith(".png")) {
           QCOMPARE(controller->preview()->sourcePixelSize(), QSize(160, 80));
