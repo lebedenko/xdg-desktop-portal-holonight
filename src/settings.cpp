@@ -44,7 +44,7 @@ SettingsPortalBackend::SettingsPortalBackend(const Holonight::ResolvedAppearance
 
 QDBusVariant SettingsPortalBackend::Read(const QString& portal_namespace, const QString& key) const {
   if (portal_namespace != QLatin1String(kAppearanceNs)) {
-    qCWarning(lcSettingsPortalBackend) << "Unsupported portal setting namespace requested:" << portal_namespace << key;
+    qCDebug(lcSettingsPortalBackend) << "Unsupported portal setting namespace requested:" << portal_namespace << key;
     return {};
   }
   if (key == QLatin1String(kColorSchemeKey)) {
@@ -56,7 +56,7 @@ QDBusVariant SettingsPortalBackend::Read(const QString& portal_namespace, const 
   if (key == QLatin1String(kContrastKey) || key == QLatin1String(kReducedMotionKey)) {
     return QDBusVariant{QVariant::fromValue(0U)};
   }
-  qCWarning(lcSettingsPortalBackend) << "Unsupported portal setting requested:" << portal_namespace << key;
+  qCDebug(lcSettingsPortalBackend) << "Unsupported portal setting requested:" << portal_namespace << key;
   return {};
 }
 

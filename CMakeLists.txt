@@ -113,6 +113,9 @@ configure_file(packaging/org.freedesktop.impl.portal.desktop.holonight.service.i
   org.freedesktop.impl.portal.desktop.holonight.service @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.freedesktop.impl.portal.desktop.holonight.service
   DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/services)
+configure_file(packaging/xdg-desktop-portal-holonight.service.in xdg-desktop-portal-holonight.service @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/xdg-desktop-portal-holonight.service
+  DESTINATION lib/systemd/user)
 configure_file(packaging/holonight.portal holonight.portal @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/holonight.portal DESTINATION ${CMAKE_INSTALL_DATADIR}/xdg-desktop-portal/portals)
 install(FILES LICENSE LICENSES/GPL-3.0-or-later.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/${PROJECT_NAME})

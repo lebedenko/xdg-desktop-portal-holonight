@@ -25,14 +25,11 @@ void terminate(int /*signal*/) {
 }
 }  // namespace
 int main(int argc, char** argv) {
+  qputenv("QT_NO_XDG_DESKTOP_PORTAL", "1");
 #if defined(HOLONIGHT_PORTAL_SCREENSHOT) || defined(HOLONIGHT_PORTAL_ACCESS)
   qputenv("QT_WAYLAND_USE_BYPASSWINDOWMANAGERHINT", "1");
-  // The layer-shell singleton releases its Wayland proxies during static destruction.
-  static int appArgc = argc;
-  static QGuiApplication app(appArgc, argv);
-#else
-  QGuiApplication app(argc, argv);
 #endif
+  QGuiApplication app(argc, argv);
   QCoreApplication::setApplicationName("xdg-desktop-portal-holonight");
   QCoreApplication::setApplicationVersion("0.1.0");
   QGuiApplication::setQuitOnLastWindowClosed(false);

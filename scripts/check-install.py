@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Stage payload and exercise real D-Bus activation on a bus with no desktop services."""
+import configparser
 import os
 from pathlib import Path
 import subprocess
 import shlex
 import sys
 import tempfile
+import time
 
 
 def main():
@@ -34,14 +36,34 @@ def main():
         command = next(line.removeprefix("Exec=") for line in service.read_text().splitlines() if line.startswith("Exec="))
         executable = stage / shlex.split(command)[0].lstrip("/")
         assert executable.is_file(), "missing backend executable"
+        unit_name = "xdg-desktop-portal-holonight.service"
+        assert f"SystemdService={unit_name}" in service.read_text().splitlines()
+        unit_path = service.parents[3] / "lib/systemd/user" / unit_name
+        unit = configparser.ConfigParser(interpolation=None)
+        unit.read(unit_path)
+        assert unit["Unit"]["PartOf"] == unit["Unit"]["After"] == "graphical-session.target"
+        assert unit["Service"]["Type"] == "dbus"
+        assert unit["Service"]["BusName"] == "org.freedesktop.impl.portal.desktop.holonight"
+        assert shlex.split(unit["Service"]["ExecStart"]) == shlex.split(command)
         interfaces = "Interfaces=org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.Settings;"
         if screenshot_enabled:
             interfaces += "org.freedesktop.impl.portal.Screenshot;"
         assert interfaces in descriptor.read_text().splitlines()
         assert "Name=org.freedesktop.impl.portal.desktop.holonight" in service.read_text()
-        # Only the test fixture rewrites /usr to its staged path; installed payload stays relocatable by DESTDIR.
+        # Keep a parent process so the fixture checks the SIGTERM exit status as well as bus name release.
+        status = stage / "portal-exit-status"
+        launcher = stage / "launch-portal.py"
+        launcher.write_text(
+            "from pathlib import Path\nimport subprocess\n"
+            f"code = subprocess.call([{str(executable)!r}])\n"
+            f"status = Path({str(status)!r})\n"
+            "temporary = status.with_suffix('.tmp')\n"
+            "temporary.write_text(str(code))\n"
+            "temporary.replace(status)\n"
+        )
         lines = service.read_text().splitlines()
-        lines = [f"Exec={shlex.quote(str(executable))}" if line.startswith("Exec=") else line for line in lines]
+        launch = shlex.join([sys.executable, str(launcher)])
+        lines = [f"Exec={launch}" if line.startswith("Exec=") else line for line in lines]
         service.write_text("\n".join(lines) + "\n")
         config = stage / "bus.conf"
         config.write_text(f"""<busconfig>
@@ -53,11 +75,16 @@ def main():
         env["PORTAL_ACTIVATION_TEST"] = "1"
         # Each order gets a new broker-less session and no shell service is visible.
         for settings_first in (False, True):
+            status.unlink(missing_ok=True)
             env.pop("PORTAL_SETTINGS_FIRST", None)
             if settings_first:
                 env["PORTAL_SETTINGS_FIRST"] = "1"
             subprocess.run(["dbus-run-session", f"--config-file={config}", "--", str(tests), "activationRuntime"],
                            env=env, check=True, timeout=20)
+            deadline = time.monotonic() + 3
+            while not status.is_file() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert status.read_text() == "0", "staged portal did not exit cleanly"
 
 
 if __name__ == "__main__":
