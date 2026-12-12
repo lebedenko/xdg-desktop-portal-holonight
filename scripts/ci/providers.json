@@ -5,7 +5,7 @@
   },
   {
     "name": "holonight-qt",
-    "revision": "1a1c106b042ca079bd54ad75498407e2923bc61a"
+    "revision": "c8015e0ea2a90098199f81b32f80815aa7d90dc7"
   },
   {
     "name": "holonight-search",
@@ -21,7 +21,7 @@
   },
   {
     "name": "holonight-file-browser",
-    "revision": "ead90b8c03c76ada6a8caa09682219404450044b",
+    "revision": "30813f04501c8a83352bd83de3c59a9a2497ade3",
     "options": [
       "-DBUILD_FILE_BROWSER_STORAGE=OFF",
       "-DBUILD_FILE_BROWSER_MARKDOWN=OFF"

@@ -10,7 +10,12 @@ add_test(NAME portal-tests COMMAND ${Python3_EXECUTABLE} "${PROJECT_SOURCE_DIR}/
   -- $<TARGET_FILE:portal-tests>)
 string(REPLACE ";" ":" runtime_qml "${QML_IMPORT_PATH}")
 set_tests_properties(portal-tests PROPERTIES TIMEOUT 60 ENVIRONMENT
-  "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QML_IMPORT_PATH=${runtime_qml}")
+  "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QML_IMPORT_PATH=${runtime_qml};QT_SCALE_FACTOR=1")
+foreach(scale IN ITEMS 1.25 2)
+  add_test(NAME portal-chooser-icons-${scale} COMMAND $<TARGET_FILE:portal-tests> chooserIconArtworkAtDisplayScale)
+  set_tests_properties(portal-chooser-icons-${scale} PROPERTIES TIMEOUT 30 ENVIRONMENT
+    "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QML_IMPORT_PATH=${runtime_qml};QT_SCALE_FACTOR=${scale}")
+endforeach()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME portal-staged-activation COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check-install.py
   ${PROJECT_BINARY_DIR} $<TARGET_FILE:portal-tests> ${HOLONIGHT_PORTAL_SCREENSHOT} ${HOLONIGHT_PORTAL_ACCESS})

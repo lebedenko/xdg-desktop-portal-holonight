@@ -9,6 +9,8 @@
 #include <QDBusPendingReply>
 #include <QDir>
 #include <QFile>
+#include <QIcon>
+#include <QImage>
 #include <QPointer>
 #include <QQuickItem>
 #include <QQuickStyle>
@@ -20,6 +22,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QUrlQuery>
 #include <QXmlStreamReader>
 
 #include <csignal>
@@ -1380,6 +1383,93 @@ class PortalTests : public QObject {
     QVERIFY(accept->mapToScene(QPointF(accept->width(), accept->height())).x() <= window->width());
     presenter.close(&controller);
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+
+  void chooserIconArtworkAtDisplayScale() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    QVERIFY(QDir(temp.path()).mkpath("entries/test-folder"));
+    const QDir theme(temp.filePath("chooser-test-theme"));
+    struct Variant {
+      const char* directory;
+      int size;
+      int scale;
+      Qt::GlobalColor color;
+    };
+    const Variant variants[] = {
+        {"16", 16, 1, Qt::gray},    {"16@2", 16, 2, Qt::darkGray}, {"20", 20, 1, Qt::red},
+        {"20@2", 20, 2, Qt::black}, {"32", 32, 1, Qt::blue},
+    };
+    QByteArray metadata = "[Icon Theme]\nName=chooser-test-theme\nDirectories=16,20,32\nScaledDirectories=16@2,20@2\n";
+    for (const auto& [directory, size, scale, color] : variants) {
+      QVERIFY(theme.mkpath(directory));
+      metadata += QByteArray("\n[") + directory + "]\nSize=" + QByteArray::number(size) +
+                  "\nType=Fixed\nScale=" + QByteArray::number(scale) + '\n';
+      QImage image(size * scale, size * scale, QImage::Format_ARGB32);
+      image.fill(color);
+      for (const auto* name : {"user-home", "folder"}) {
+        QVERIFY(image.save(theme.filePath(QString::fromLatin1(directory) + '/' + name + ".png")));
+      }
+    }
+    QFile index(theme.filePath("index.theme"));
+    QVERIFY(index.open(QIODevice::WriteOnly));
+    QCOMPARE(index.write(metadata), metadata.size());
+    index.close();
+
+    const auto previousPaths = QIcon::themeSearchPaths();
+    const auto previousTheme = QIcon::themeName();
+    const auto restoreTheme = qScopeGuard([&] {
+      QIcon::setThemeSearchPaths(previousPaths);
+      QIcon::setThemeName(previousTheme);
+    });
+    QIcon::setThemeSearchPaths({temp.path()});
+    QIcon::setThemeName("chooser-test-theme");
+
+    const auto options = folderOptions(QFile::encodeName(temp.filePath("entries")));
+    Controller controller(options);
+    QQuickWindow* window = nullptr;
+    QmlPresenter presenter([&](QWindow* created, const QString& handle) {
+      window = qobject_cast<QQuickWindow*>(created);
+      return new WaylandParent(created, handle, created);
+    });
+    QVERIFY(presenter.show(&controller, options));
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    const auto scale = window->effectiveDevicePixelRatio();
+    const auto expectedScale =
+        qEnvironmentVariableIsSet("QT_SCALE_FACTOR") ? qgetenv("QT_SCALE_FACTOR").toDouble() : 1.0;
+    QCOMPARE(scale, expectedScale);
+
+    auto* places = window->findChild<QQuickItem*>("places");
+    auto* listing = window->findChild<QQuickItem*>("listing");
+    QVERIFY(places);
+    QVERIFY(listing);
+    QQuickItem* home = nullptr;
+    QQuickItem* folder = nullptr;
+    QTRY_VERIFY((home = findEntry(places, controller.places().first().toMap().value("name").toString())));
+    QTRY_VERIFY((folder = findEntry(listing, "test-folder")));
+    QQuickItem* placeIcon = nullptr;
+    QQuickItem* folderIcon = nullptr;
+    QTRY_VERIFY((placeIcon = findNamedItem(home, "placeIcon")));
+    QTRY_VERIFY((folderIcon = findNamedItem(folder, "themeFileIcon")));
+    for (const auto& [icon, extent] : {std::pair{placeIcon, 16}, std::pair{folderIcon, 32}}) {
+      const QUrlQuery query(icon->property("source").toUrl());
+      QCOMPARE(query.queryItemValue("logicalSize"), QString::number(extent));
+      QVERIFY(!query.queryItemValue("revision").isEmpty());
+      QCOMPARE(icon->size(), QSizeF(extent, extent));
+    }
+
+    // The solid artwork must fill the icon's physical bounds in the rendered chooser.
+    const auto rendersArtwork = [&](QQuickItem* icon, int pixels, QColor color) {
+      const auto capture = window->grabWindow();
+      const auto origin = (icon->mapToScene(QPointF{}) * scale).toPoint();
+      const QRect bounds(origin, QSize(pixels, pixels));
+      return capture.rect().contains(bounds) && capture.pixelColor(bounds.center()) == color &&
+             capture.pixelColor(bounds.topLeft() + QPoint(1, 1)) == color &&
+             capture.pixelColor(bounds.bottomRight() - QPoint(1, 1)) == color;
+    };
+    QTRY_VERIFY(rendersArtwork(placeIcon, qRound(16 * scale), scale == 2.0 ? Qt::darkGray : Qt::gray));
+    QTRY_VERIFY(rendersArtwork(folderIcon, qRound(32 * scale), Qt::blue));
   }
 
   void placesHighlightOnlyTheCurrentLocation() {

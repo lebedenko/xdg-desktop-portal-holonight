@@ -161,8 +161,10 @@ HnApplicationWindow {
                             highlighted: modelData.path === root.controller.location
                             leadingContent: Component {
                                 HnIcon {
+                                    id: placeIcon
+                                    objectName: "placeIcon"
                                     size: HnMetrics.iconSize(HnControlSize.Compact)
-                                    source: place.modelData.iconName ? "image://icon/" + place.modelData.iconName : ""
+                                    source: place.modelData.iconName ? "image://icon/" + place.modelData.iconName + "?revision=" + HnAppearance.revision + "&logicalSize=" + placeIcon.size : ""
                                     rendering: HnIcon.Original
                                 }
                             }
