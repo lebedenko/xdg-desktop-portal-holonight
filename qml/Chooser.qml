@@ -338,7 +338,7 @@ HnApplicationWindow {
                                     required property bool statFailed
                                     required property string statError
                                     required property string nativeId
-                                    required property string iconName
+                                    required property var iconName
                                     required property real size
                                     required property var modified
                                     width: listing.width
@@ -349,11 +349,11 @@ HnApplicationWindow {
                                     title: name
                                     filename: name
                                     sizeText: isDir ? "" : HnFormat.formatSize(size)
-                                    modifiedText: modified.toLocaleString(Qt.locale(), Locale.ShortFormat)
+                                    modifiedText: modified ? modified.toLocaleString(Qt.locale(), Locale.ShortFormat) : ""
                                     currentItemSelects: false
                                     keyboardCursor: index === root.controller.cursor && listing.activeFocus
                                     highlighted: root.controller.selectedIds.indexOf(nativeId) >= 0
-                                    fileIconName: iconName
+                                    fileIconName: typeof iconName === "string" ? iconName : ""
                                     isDirectory: isDir
                                     TapHandler {
                                         id: selectionTap

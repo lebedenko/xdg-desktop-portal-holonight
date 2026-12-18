@@ -257,7 +257,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   Probe probe(runtime.isEmpty() ? HolonightFileBrowser::defaultImageRuntimeOptions()
-                                : HolonightFileBrowser::ImageRuntimeOptions{runtime},
+                                : HolonightFileBrowser::ImageRuntimeOptions{.directory = runtime},
               address);
   probe.mode = arguments.value(1, "open");
   if (!folder.isEmpty()) {

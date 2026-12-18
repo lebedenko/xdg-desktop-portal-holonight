@@ -25,6 +25,7 @@
 #include <QUrlQuery>
 #include <QXmlStreamReader>
 
+#include <array>
 #include <csignal>
 #include <fcntl.h>
 #include <memory>
@@ -1050,7 +1051,7 @@ class PortalTests : public QObject {
         return QmlPresenter::show(controller, options);
       }
     } presenter;
-    Backend backend(server, &presenter, HolonightFileBrowser::ImageRuntimeOptions{acceptanceRuntime});
+    Backend backend(server, &presenter, HolonightFileBrowser::ImageRuntimeOptions{.directory = acceptanceRuntime});
     QVERIFY(backend.start());
     for (int pass = 0; pass < 2; ++pass) {
       const auto sourceBefore = presenter.sources->load();
@@ -1138,7 +1139,7 @@ class PortalTests : public QObject {
 
     std::atomic_int cacheChecks = 0;
     Controller controller(folderOptions(QFile::encodeName(directory.path())),
-                          HolonightFileBrowser::ImageRuntimeOptions{acceptanceRuntime});
+                          HolonightFileBrowser::ImageRuntimeOptions{.directory = acceptanceRuntime});
     QTRY_VERIFY(!controller.busy());
     auto* preview = controller.preview();
     PreviewServiceTestAccess::stage(*preview, [&](ThumbnailService::Stage stage) {
@@ -1176,7 +1177,7 @@ class PortalTests : public QObject {
       QmlPresenter presenter;
       Controller controller(
           folderOptions(QFile::encodeName(directory.path())),
-          HolonightFileBrowser::ImageRuntimeOptions{timeout ? acceptanceRuntime : "/missing/runtime"});
+          HolonightFileBrowser::ImageRuntimeOptions{.directory = timeout ? acceptanceRuntime : "/missing/runtime"});
       auto resume = std::make_shared<QSemaphore>();
       auto reached = std::make_shared<QSemaphore>();
       const auto release = qScopeGuard([&] { resume->release(); });
@@ -1232,7 +1233,7 @@ class PortalTests : public QObject {
     writeFile(QFile::encodeName(dir.filePath("b.txt")));
     auto options = folderOptions(QFile::encodeName(dir.path()));
     options.multiple = true;
-    Controller controller(options, HolonightFileBrowser::ImageRuntimeOptions{acceptanceRuntime});
+    Controller controller(options, HolonightFileBrowser::ImageRuntimeOptions{.directory = acceptanceRuntime});
     QTRY_VERIFY(!controller.busy());
     const auto imageRow = findRow(controller, "a.png");
     const auto textRow = findRow(controller, "b.txt");
@@ -1261,7 +1262,7 @@ class PortalTests : public QObject {
     QPointer<PreviewService> service;
     {
       Controller controller(folderOptions(QFile::encodeName(dir.path())),
-                            HolonightFileBrowser::ImageRuntimeOptions{acceptanceRuntime});
+                            HolonightFileBrowser::ImageRuntimeOptions{.directory = acceptanceRuntime});
       service = controller.preview();
       QTRY_VERIFY(!controller.busy());
       controller.setCursor(findRow(controller, "pending.png"));
@@ -1396,9 +1397,12 @@ class PortalTests : public QObject {
       int scale;
       Qt::GlobalColor color;
     };
-    const Variant variants[] = {
-        {"16", 16, 1, Qt::gray},    {"16@2", 16, 2, Qt::darkGray}, {"20", 20, 1, Qt::red},
-        {"20@2", 20, 2, Qt::black}, {"32", 32, 1, Qt::blue},
+    const std::array variants{
+        Variant{.directory = "16", .size = 16, .scale = 1, .color = Qt::gray},
+        Variant{.directory = "16@2", .size = 16, .scale = 2, .color = Qt::darkGray},
+        Variant{.directory = "20", .size = 20, .scale = 1, .color = Qt::red},
+        Variant{.directory = "20@2", .size = 20, .scale = 2, .color = Qt::black},
+        Variant{.directory = "32", .size = 32, .scale = 1, .color = Qt::blue},
     };
     QByteArray metadata = "[Icon Theme]\nName=chooser-test-theme\nDirectories=16,20,32\nScaledDirectories=16@2,20@2\n";
     for (const auto& [directory, size, scale, color] : variants) {
