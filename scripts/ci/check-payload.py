@@ -6,6 +6,7 @@ import sys
 root = Path(sys.argv[1])
 expected = {
     'usr/libexec/xdg-desktop-portal-holonight',
+    'usr/lib/systemd/user/xdg-desktop-portal-holonight.service',
     'usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.holonight.service',
     'usr/share/xdg-desktop-portal/portals/holonight.portal',
     'usr/share/holonight/qt-build/xdg-desktop-portal-holonight.qt-build',
@@ -24,4 +25,5 @@ descriptor = root / 'usr/share/xdg-desktop-portal/portals/holonight.portal'
 assert 'DBusName=org.freedesktop.impl.portal.desktop.holonight' in descriptor.read_text()
 assert 'Interfaces=org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.Settings;' in descriptor.read_text()
 assert 'Name=org.freedesktop.impl.portal.desktop.holonight' in service.read_text()
+assert 'SystemdService=xdg-desktop-portal-holonight.service' in service.read_text()
 print(f'Release payload: PASS ({len(expected)} production files)')
