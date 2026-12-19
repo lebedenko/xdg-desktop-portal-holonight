@@ -1,5 +1,8 @@
 # HoloNight portal backend
 
+Before changing portal dialogs and chooser rows, read the umbrella theme usage rules
+([coordinated checkout](../docs/design/theme-usage.md) · [standalone](https://github.com/lebedenko/holonight/blob/main/docs/design/theme-usage.md)).
+
 ## Codex session scope
 
 The repository where the session starts defines its scope for the entire session.
