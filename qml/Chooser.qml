@@ -156,7 +156,7 @@ HnApplicationWindow {
                             focusPolicy: Qt.NoFocus
                             leadingContentAlignment: Qt.AlignVCenter
                             title: modelData.name
-                            keyboardCursor: ListView.isCurrentItem && places.activeFocus
+                            keyboardCursor: ListView.isCurrentItem && places.activeFocus && places.HnInputInteraction.keyboardInput
                             currentItemSelects: false
                             highlighted: modelData.path === root.controller.location
                             leadingContent: Component {
@@ -351,7 +351,7 @@ HnApplicationWindow {
                                     sizeText: isDir ? "" : HnFormat.formatSize(size)
                                     modifiedText: modified ? modified.toLocaleString(Qt.locale(), Locale.ShortFormat) : ""
                                     currentItemSelects: false
-                                    keyboardCursor: index === root.controller.cursor && listing.activeFocus
+                                    keyboardCursor: index === root.controller.cursor && listing.activeFocus && listing.HnInputInteraction.keyboardInput
                                     highlighted: root.controller.selectedIds.indexOf(nativeId) >= 0
                                     fileIconName: typeof iconName === "string" ? iconName : ""
                                     isDirectory: isDir

@@ -1299,6 +1299,14 @@ class PortalTests : public QObject {
     window->resize(800, 400);
     QTRY_VERIFY(!preview->isVisible() && toggle->isVisible());
     controller.select(findRow(controller, "image.png"));
+    auto* listing = window->findChild<QQuickItem*>("listing");
+    QVERIFY(listing);
+    QTRY_VERIFY(listing->property("currentItem").value<QObject*>());
+    auto* entry = listing->property("currentItem").value<QObject*>();
+    QVERIFY(entry->property("selected").toBool());
+    QVERIFY(!entry->property("currentItemSelects").toBool());
+    QVERIFY(controller.selectedIds().contains(entry->property("nativeId").toString()));
+    QCOMPARE(entry->property("secondaryForeground"), entry->property("contentForeground"));
     const auto cursor = controller.cursor();
     const auto selection = controller.selectedIds();
     QVERIFY(QMetaObject::invokeMethod(toggle, "clicked"));
