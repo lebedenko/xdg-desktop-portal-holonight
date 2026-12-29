@@ -1,19 +1,19 @@
 [
   {
     "name": "holonight-config",
-    "revision": "39dd3b68947b6be19364fdf147aaf49f5b95c9c2"
+    "revision": "765a56d1213c0aef1e166d8f75c9d2b20ddc5677"
   },
   {
     "name": "holonight-qt",
-    "revision": "cc5b22b751885bccf176e25fd02a76bae641c107"
+    "revision": "6524ef657c8cc825e183a77674f69af96879aaa1"
   },
   {
     "name": "holonight-search",
-    "revision": "d17a6704edf8469136ffcc92db4a958f04d30cea"
+    "revision": "108498ff7dee43103fad69431edde27ae6484011"
   },
   {
     "name": "holonight-images",
-    "revision": "38a07118d85f7482967154dc30e9cbcac92a0764"
+    "revision": "8b373e55c9197c0b1fabcf69ddcdba2fdc62d878"
   },
   {
     "name": "holonight-thumbnails",
@@ -21,7 +21,7 @@
   },
   {
     "name": "holonight-file-browser",
-    "revision": "0fec216944d87d0ae4f9cc90a744805d1d0c3f9e",
+    "revision": "f043a8d6619ff7bb0646653836665027834eac0f",
     "options": [
       "-DBUILD_FILE_BROWSER_STORAGE=OFF",
       "-DBUILD_FILE_BROWSER_MARKDOWN=OFF"
