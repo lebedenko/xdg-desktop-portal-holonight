@@ -21,7 +21,7 @@
   },
   {
     "name": "holonight-file-browser",
-    "revision": "f043a8d6619ff7bb0646653836665027834eac0f",
+    "revision": "a142c6599a5878fb520a6ab61af022d1ef9b62c5",
     "options": [
       "-DBUILD_FILE_BROWSER_STORAGE=OFF",
       "-DBUILD_FILE_BROWSER_MARKDOWN=OFF"
