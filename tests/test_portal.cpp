@@ -477,7 +477,7 @@ class PortalTests : public QObject {
     QTemporaryDir temp;
     const auto folder = QFile::encodeName(temp.path());
     for (int i = 0; i < 40; ++i) {
-      writeFile(folder + "/" + QByteArray::number(100 + i) + (i % 2 ? ".txt" : ".png"));
+      writeFile(folder + "/" + QByteArray::number(100 + i) + (i % 2 != 0 ? ".txt" : ".png"));
     }
     auto options = folderOptions(folder);
     options.multiple = true;
@@ -825,8 +825,8 @@ class PortalTests : public QObject {
   void mimeCacheUsesNativePaths() {
     QTemporaryDir temp;
     const auto folder = QFile::encodeName(temp.path());
-    const auto first = folder + "/image" + char(0xff);
-    const auto second = folder + "/image" + char(0xfe);
+    const auto first = folder + "/image" + static_cast<char>(0xff);
+    const auto second = folder + "/image" + static_cast<char>(0xfe);
     const auto png = QByteArray::fromHex("89504e470d0a1a0a0000000d49484452");
     QFile file(QFile::decodeName(folder + "/source"));
     QVERIFY(file.open(QIODevice::WriteOnly));
@@ -865,8 +865,10 @@ class PortalTests : public QObject {
     const auto path = folder + "/picture";
     writeFile(path);
     auto options = folderOptions(folder);
-    options.filters = {{.name = "All", .patterns = {}},
-                       {.name = "PNG", .patterns = {{.kind = 1, .value = "image/png"}}}};
+    options.filters = {
+        {.name = "All", .patterns = {}},
+        {.name = "PNG", .patterns = {{.kind = 1, .value = "image/png"}}},
+    };
     Controller controller(options);
     QTRY_VERIFY(!controller.busy());
     QVERIFY(::unlink(path.constData()) == 0);
