@@ -2,6 +2,7 @@
 
 #include "xdg-foreign-client.h"
 
+#include <QAbstractEventDispatcher>
 #include <QGuiApplication>
 #include <QPointer>
 #include <QTimer>
@@ -27,12 +28,14 @@ struct WaylandParent::Impl {
   QPointer<QWindow> window;
   QByteArray handle;
   QTimer dispatch;
+  QMetaObject::Connection wakeup;
   WaylandParent* owner = nullptr;
   wl_callback* sync = nullptr;
   bool import_requested = false;
   bool destroyed = false;
   ~Impl() {
     dispatch.stop();
+    QObject::disconnect(wakeup);
     if (sync != nullptr) {
       wl_callback_destroy(sync);
     }
@@ -76,6 +79,7 @@ struct WaylandParent::Impl {
                       [](void* imported_data, zxdg_imported_v2* imported) {
                         auto* state = static_cast<Impl*>(imported_data);
                         state->destroyed = true;
+                        QObject::disconnect(state->wakeup);
                         zxdg_imported_v2_destroy(imported);
                         state->imported = nullptr;
                       },
@@ -87,7 +91,18 @@ struct WaylandParent::Impl {
     wl_callback_add_listener(sync, &listener, this);
     wl_display_flush(display);
   }
-  void apply() const {
+  void dispatchPending() {
+    if (wl_display_dispatch_queue_pending(display, queue) < 0) {
+      destroyed = true;
+      QObject::disconnect(wakeup);
+      owner->complete();
+    }
+  }
+  void apply() {
+    // A role can be recreated before the next event-loop wakeup.
+    if (!destroyed && imported != nullptr) {
+      dispatchPending();
+    }
     if (destroyed || imported == nullptr || !window) {
       return;
     }
@@ -106,10 +121,7 @@ WaylandParent::WaylandParent(QWindow* window, const QString& parent, QObject* ow
 WaylandParent::WaylandParent(QObject* owner) : QObject(owner), impl_(std::make_unique<Impl>()) {
   impl_->owner = this;
   deadline_.setSingleShot(true);
-  connect(&deadline_, &QTimer::timeout, this, [this] {
-    impl_->dispatch.stop();
-    complete();
-  });
+  connect(&deadline_, &QTimer::timeout, this, [this] { complete(); });
 }
 void WaylandParent::prepare() {
   if (started_) {
@@ -124,6 +136,11 @@ void WaylandParent::complete(bool parent_ready) {
     completed_ = true;
     parent_ready_ = parent_ready;
     deadline_.stop();
+    impl_->dispatch.stop();
+    if (parent_ready_ && impl_->imported != nullptr) {
+      impl_->wakeup = connect(QAbstractEventDispatcher::instance(), &QAbstractEventDispatcher::awake, this,
+                              [this] { impl_->dispatchPending(); });
+    }
     emit prepared();
   }
 }
@@ -171,12 +188,7 @@ void WaylandParent::prepareNative() {
   wl_registry_add_listener(state.registry, &listener, &state);
   // Qt owns reading the shared display. Dispatch only already-read private-queue events
   // from the event loop; never roundtrip or run another interaction loop.
-  connect(&state.dispatch, &QTimer::timeout, this, [this] {
-    if (wl_display_dispatch_queue_pending(impl_->display, impl_->queue) < 0) {
-      impl_->dispatch.stop();
-      complete();
-    }
-  });
+  connect(&state.dispatch, &QTimer::timeout, this, [this] { impl_->dispatchPending(); });
   state.dispatch.start(10);
   state.synchronize();
 }
