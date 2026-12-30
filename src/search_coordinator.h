@@ -19,6 +19,10 @@ class SearchCoordinator final : public QObject {
  public:
   SearchCoordinator(HolonightFileBrowser::DirectoryReader& reader, EntryFilter& filter);
   ~SearchCoordinator() override;
+  SearchCoordinator(const SearchCoordinator&) = delete;
+  SearchCoordinator& operator=(const SearchCoordinator&) = delete;
+  SearchCoordinator(SearchCoordinator&&) = delete;
+  SearchCoordinator& operator=(SearchCoordinator&&) = delete;
   void queryChanged(const QString& query);
   void filterChanged();
   void directoryChanged();
@@ -28,9 +32,9 @@ class SearchCoordinator final : public QObject {
  private:
   friend class ::PortalTests;
   struct Metadata {
-    qint64 size;
+    qint64 size = 0;
     QDateTime modified;
-    uint mode;
+    uint mode = 0;
     bool operator==(const Metadata&) const = default;
   };
   struct Result {

@@ -14,7 +14,7 @@ namespace Portal {
 namespace {
 class Descriptor {
  public:
-  explicit Descriptor(int fd) : fd_(fd) {}
+  explicit Descriptor(int descriptor) : fd_(descriptor) {}
   Descriptor(const Descriptor&) = delete;
   Descriptor& operator=(const Descriptor&) = delete;
   Descriptor(Descriptor&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
@@ -47,6 +47,21 @@ QString probeMime(const HolonightFileBrowser::FolderSearchEntry& entry, const st
   }
   bytes.resize(size);
   return QMimeDatabase().mimeTypeForFileNameAndData(entry.name, bytes).name();
+}
+void classifyMissing(const QList<HolonightFileBrowser::FolderSearchEntry>& records, const std::atomic_bool& cancelled,
+                     QHash<QByteArray, QString>& names, const std::function<void()>& onRead) {
+  for (const auto& entry : records) {
+    if (cancelled.load()) {
+      return;
+    }
+    if (entry.directory || names.contains(entry.path)) {
+      continue;
+    }
+    const auto mime = probeMime(entry, onRead);
+    if (!mime.isEmpty()) {
+      names.insert(entry.path, mime);
+    }
+  }
 }
 }  // namespace
 
@@ -135,9 +150,11 @@ void SearchCoordinator::snapshot() {
     const bool directory = index.data(DirectoryRoles::IsDirRole).toBool();
     records_.append({.path = path, .name = index.data(DirectoryRoles::NameRole).toString(), .directory = directory});
     if (!directory) {
-      next.insert(path, {.size = index.data(DirectoryRoles::SizeRole).toLongLong(),
-                         .modified = index.data(DirectoryRoles::ModifiedRole).toDateTime(),
-                         .mode = index.data(DirectoryRoles::ModeRole).toUInt()});
+      next.insert(path, {
+                            .size = index.data(DirectoryRoles::SizeRole).toLongLong(),
+                            .modified = index.data(DirectoryRoles::ModifiedRole).toDateTime(),
+                            .mode = index.data(DirectoryRoles::ModeRole).toUInt(),
+                        });
     }
   }
   filter_.mime_names.removeIf([&](const auto& entry) {
@@ -175,17 +192,7 @@ void SearchCoordinator::start() {
         }
         Result result{.matches = {}, .mime_names = cached};
         if (mimeNeeded) {
-          for (const auto& entry : records) {
-            if (token->load()) {
-              return Result{};
-            }
-            if (!entry.directory && !cached.contains(entry.path)) {
-              const auto mime = probeMime(entry, onRead);
-              if (!mime.isEmpty()) {
-                result.mime_names.insert(entry.path, mime);
-              }
-            }
-          }
+          classifyMissing(records, *token, result.mime_names, onRead);
         }
         if (!query.isEmpty()) {
           result.matches = HolonightFileBrowser::matchFolder(records, query, *token);
