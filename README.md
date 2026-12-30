@@ -106,6 +106,8 @@ The offscreen regression suite exercises keyboard input in an isolated fixture.
 Keyboard: j/k move the cursor, h goes up, l enters a folder, / focuses folder search,
 Ctrl+L focuses location, Space toggles selection, Enter enters a cursor folder or accepts
 files. Ctrl+H toggles dotfiles and hidden folders.
+Folder search starts 120 ms after typing pauses. Clearing the query restores the
+current file type and hidden-file filters immediately.
 In single-selection mode, clicking an entry or moving with j/k selects it; activating a
 file replaces any previous selection. The accept button uses the selected folder, including
 for SaveFiles, or the current folder if none is selected.
