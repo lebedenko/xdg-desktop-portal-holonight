@@ -65,6 +65,7 @@ qt_add_qml_module(portal-core URI HolonightPortal.Private VERSION 1.0 NO_PLUGIN
   DEPENDENCIES QtQml.Models
   OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/qml/HolonightPortal/Private
   SOURCES src/wire.cpp src/filesystem.cpp src/controller.cpp src/controller.h src/backend.cpp src/settings.cpp src/settings.h)
+target_sources(portal-core PRIVATE src/search_coordinator.cpp src/search_coordinator.h)
 target_include_directories(portal-core PUBLIC src)
 target_link_libraries(portal-core PUBLIC HolonightQt::Appearance HolonightQt::ThemeCatalog Qt6::DBus Qt6::Concurrent HolonightFileBrowser::Preview HolonightFileBrowser::Search HolonightSearch::Search)
 option(HOLONIGHT_PORTAL_SCREENSHOT "Enable the Wayland Screenshot and PickColor backend" OFF)

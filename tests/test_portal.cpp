@@ -787,6 +787,97 @@ class PortalTests : public QObject {
              QStringList{localUri(joinPath(folder, "new #%.txt"))});
     QVERIFY(::rmdir(folder.constData()) == 0);
   }
+  void latestSearchWins() {
+    QTemporaryDir temp;
+    const auto folder = QFile::encodeName(temp.path());
+    writeFile(folder + "/alpha");
+    writeFile(folder + "/beta");
+    Controller controller(folderOptions(folder));
+    QTRY_VERIFY(!controller.busy());
+    auto started = std::make_shared<std::atomic_int>(0);
+    auto release = std::make_shared<QSemaphore>();
+    auto unblock = qScopeGuard([release] { release->release(); });
+    controller.search_.before_work_for_test_ = [started, release] {
+      if (started->fetch_add(1) == 0) {
+        release->acquire();
+      }
+    };
+    controller.search("a");
+    controller.search("al");
+    controller.search("alpha");
+    QCOMPARE(started->load(), 0);
+    QTRY_COMPARE(started->load(), 1);
+    controller.search("missing");
+    QTRY_VERIFY(controller.search_.pending_);
+    controller.search("beta");
+    QTRY_VERIFY(controller.search_.pending_);
+    QCOMPARE(started->load(), 1);
+    QCOMPARE(controller.entries()->rowCount(), 2);
+    release->release();
+    QTRY_COMPARE(controller.entries()->rowCount(), 1);
+    QCOMPARE(findRow(controller, "beta"), 0);
+    QCOMPARE(started->load(), 2);
+    controller.search("alpha");
+    controller.search("");
+    QCOMPARE(controller.entries()->rowCount(), 2);
+    QVERIFY(!controller.search_.active_);
+  }
+  void mimeCacheUsesNativePaths() {
+    QTemporaryDir temp;
+    const auto folder = QFile::encodeName(temp.path());
+    const auto first = folder + "/image" + char(0xff);
+    const auto second = folder + "/image" + char(0xfe);
+    const auto png = QByteArray::fromHex("89504e470d0a1a0a0000000d49484452");
+    QFile file(QFile::decodeName(folder + "/source"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(png), png.size());
+    file.close();
+    QVERIFY(::rename((folder + "/source").constData(), first.constData()) == 0);
+    writeFile(second);
+    auto options = folderOptions(folder);
+    options.filters = {{.name = "PNG", .patterns = {{.kind = 1, .value = "image/png"}}}};
+    Controller controller(options);
+    auto reads = std::make_shared<std::atomic_int>(0);
+    controller.search_.on_read_for_test_ = [reads] { ++*reads; };
+    QTRY_COMPARE(controller.entries()->rowCount(), 1);
+    QCOMPARE(controller.filter_.mime_names.size(), 2);
+    QCOMPARE(controller.filter_.mime_names.value(first), "image/png");
+    QCOMPARE(reads->load(), 2);
+    controller.search("missing");
+    QTRY_COMPARE(controller.entries()->rowCount(), 0);
+    controller.search("image");
+    QTRY_COMPARE(controller.entries()->rowCount(), 1);
+    QCOMPARE(reads->load(), 2);
+    controller.search("");
+    writeFile(first);
+    QVERIFY(::unlink(second.constData()) == 0);
+    controller.reader_->refresh();
+    QTRY_VERIFY(!controller.busy());
+    QTRY_COMPARE(controller.entries()->rowCount(), 0);
+    QCOMPARE(controller.filter_.mime_names.size(), 1);
+    QVERIFY(!controller.filter_.mime_names.contains(second));
+    QCOMPARE(reads->load(), 3);
+    QVERIFY(::unlink(first.constData()) == 0);
+  }
+  void failedMimeProbeRetries() {
+    QTemporaryDir temp;
+    const auto folder = QFile::encodeName(temp.path());
+    const auto path = folder + "/picture";
+    writeFile(path);
+    auto options = folderOptions(folder);
+    options.filters = {{.name = "All", .patterns = {}},
+                       {.name = "PNG", .patterns = {{.kind = 1, .value = "image/png"}}}};
+    Controller controller(options);
+    QTRY_VERIFY(!controller.busy());
+    QVERIFY(::unlink(path.constData()) == 0);
+    controller.setFilterIndex(1);
+    QTRY_VERIFY(!controller.search_.timer_.isActive() && !controller.search_.active_);
+    QVERIFY(controller.filter_.mime_names.isEmpty());
+    writeFile(path);
+    controller.search("picture");
+    QTRY_VERIFY(controller.filter_.mime_names.contains(path));
+    QCOMPARE(controller.filter_.mime_names.size(), 1);
+  }
   void mimeContentAndStaleFolderWork() {
     QTemporaryDir temp;
     const auto folder = QFile::encodeName(temp.path());

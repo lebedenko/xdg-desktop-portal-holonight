@@ -7,48 +7,10 @@
 #include <QtConcurrent>
 
 #include <HolonightFileBrowser/places/place_list.h>
-#include <HolonightFileBrowser/search/folder_search.h>
 #include <algorithm>
-#include <fcntl.h>
 #include <fnmatch.h>
-#include <unistd.h>
 
 namespace Portal {
-namespace {
-using SearchEntry = HolonightFileBrowser::FolderSearchEntry;
-struct SearchResult {
-  QSet<QByteArray> matches;
-  QHash<QByteArray, QString> mime_names;
-};
-SearchResult searchFolder(const QList<SearchEntry>& records, const QString& query,
-                          const std::shared_ptr<std::atomic_bool>& token, bool mimeNeeded) {
-  SearchResult result;
-  for (const auto& entry : records) {
-    if (token->load()) {
-      return SearchResult{};
-    }
-    if (mimeNeeded && !entry.directory) {
-      QByteArray bytes(4096, '\0');
-      // POSIX open is variadic even when O_CREAT is absent.
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
-      const int descriptor = ::open(entry.path.constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-      if (descriptor >= 0) {
-        const auto size = ::read(descriptor, bytes.data(), static_cast<size_t>(bytes.size()));
-        ::close(descriptor);
-        bytes.resize(size > 0 ? size : 0);
-      } else {
-        bytes.clear();
-      }
-      result.mime_names.insert(entry.path, QMimeDatabase().mimeTypeForFileNameAndData(entry.name, bytes).name());
-    }
-  }
-  if (query.isEmpty()) {
-    return result;
-  }
-  result.matches = HolonightFileBrowser::matchFolder(records, query, *token);
-  return result;
-}
-}  // namespace
 bool EntryFilter::filterAcceptsRow(int row, const QModelIndex& parent) const {
   const auto index = sourceModel()->index(row, 0, parent);
   const bool directory = index.data(DirectoryRoles::IsDirRole).toBool();
@@ -68,8 +30,9 @@ bool EntryFilter::filterAcceptsRow(int row, const QModelIndex& parent) const {
     if (pattern.kind != 1) {
       return false;
     }
-    const auto mime = QMimeDatabase().mimeTypeForName(
-        mime_names.value(native, QMimeDatabase().mimeTypeForFile(name, QMimeDatabase::MatchExtension).name()));
+    const auto cached = mime_names.constFind(native);
+    const auto mime = cached == mime_names.cend() ? QMimeDatabase().mimeTypeForFile(name, QMimeDatabase::MatchExtension)
+                                                  : QMimeDatabase().mimeTypeForName(*cached);
     return mime.inherits(pattern.value) ||
            (pattern.value.endsWith("/*") && mime.name().startsWith(pattern.value.chopped(1)));
   });
@@ -80,7 +43,8 @@ Controller::Controller(Options options, HolonightFileBrowser::ImageRuntimeOption
     : QObject(parent),
       preview_(new PreviewService(std::move(runtime))),
       options_(std::move(options)),
-      reader_(new HolonightFileBrowser::DirectoryReader) {
+      reader_(new HolonightFileBrowser::DirectoryReader),
+      search_(*reader_, filter_) {
   connect(preview_, &PreviewService::shutdownFinished, this, [this] { preview_retired_ = true; });
   sorted_.setSourceModel(reader_);
   filter_.setSourceModel(&sorted_);
@@ -99,7 +63,7 @@ Controller::Controller(Options options, HolonightFileBrowser::ImageRuntimeOption
     if (!reader_->directoryError().isEmpty()) {
       explanation_ = reader_->directoryError();
     }
-    refreshSearch();
+    search_.directoryChanged();
     ++preview_revision_;
     directory_dirty_ = true;
     scheduleReconciliation();
@@ -108,7 +72,7 @@ Controller::Controller(Options options, HolonightFileBrowser::ImageRuntimeOption
   const auto directoryChanged = [this] {
     directory_dirty_ = true;
     scheduleReconciliation();
-    refreshSearch();
+    search_.directoryChanged();
   };
   connect(reader_, &QAbstractItemModel::rowsInserted, this, directoryChanged);
   connect(reader_, &QAbstractItemModel::rowsRemoved, this, directoryChanged);
@@ -215,9 +179,7 @@ void Controller::stop() {
   }
   stopped_ = true;
   reconciliation_.stop();
-  if (search_cancel_) {
-    search_cancel_->store(true);
-  }
+  search_.stop();
   invalidateValidation();
   preview_->clear();
   preview_->shutdown();
@@ -329,8 +291,7 @@ void Controller::setFilterIndex(int value) {
   }
   filter_index_ = value;
   filter_.filter = options_.filters[value];
-  filter_.refresh();
-  refreshSearch();
+  search_.filterChanged();
   emit changed();
 }
 void Controller::setHiddenVisible(bool visible) { sorted_.setHiddenVisible(visible); }
@@ -373,12 +334,7 @@ void Controller::navigateTo(const QByteArray& path, bool recordHistory) {
   selection_.clear();
   cursor_.clear();
   query_.clear();
-  ++search_generation_;
-  if (search_cancel_) {
-    search_cancel_->store(true);
-  }
-  filter_.searching = false;
-  filter_.refresh();
+  search_.reset();
   reader_->loadNative(folder_);
   navigating_ = false;
   emit locationChanged();
@@ -524,49 +480,7 @@ void Controller::toggle(int row) {
 void Controller::search(const QString& query) {
   query_ = query;
   emit queryChanged();
-  refreshSearch();
-}
-void Controller::refreshSearch() {
-  if (stopped_) {
-    return;
-  }
-  ++search_generation_;
-  if (search_cancel_) {
-    search_cancel_->store(true);
-  }
-  filter_.searching = !query_.isEmpty();
-  const bool mimeNeeded =
-      std::ranges::any_of(filter_.filter.patterns, [](const Pattern& item) { return item.kind == 1; });
-  if (query_.isEmpty() && !mimeNeeded) {
-    filter_.refresh();
-    return;
-  }
-  QList<SearchEntry> records;
-  for (int row = 0; row < reader_->rowCount(); ++row) {
-    auto index = reader_->index(row, 0);
-    records.append({
-        .path = index.data(DirectoryRoles::NativePathRole).toByteArray(),
-        .name = index.data(DirectoryRoles::NameRole).toString(),
-        .directory = index.data(DirectoryRoles::IsDirRole).toBool(),
-    });
-  }
-  const auto generation = search_generation_;
-  const auto token = search_cancel_ = std::make_shared<std::atomic_bool>(false);
-  auto* watcher = new QFutureWatcher<SearchResult>(this);
-  connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation] {
-    const auto result = watcher->result();
-    watcher->deleteLater();
-    if (stopped_ || generation != search_generation_) {
-      return;
-    }
-    filter_.matches = result.matches;
-    filter_.mime_names = result.mime_names;
-    filter_.refresh();
-    scheduleReconciliation();
-  });
-  watcher->setFuture(QtConcurrent::run([records = std::move(records), query = query_, token, mimeNeeded] {
-    return searchFolder(records, query, token, mimeNeeded);
-  }));
+  search_.queryChanged(query);
 }
 void Controller::accept() {
   flushReconciliation();

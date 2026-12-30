@@ -1,5 +1,6 @@
 #pragma once
 #include "filesystem.h"
+#include "search_coordinator.h"
 
 #include <QSet>
 #include <QSortFilterProxyModel>
@@ -109,7 +110,8 @@ class Controller : public QObject {
   void setCursor(int value);
   void setFilterIndex(int value);
   void setHiddenVisible(bool visible);
-  Q_INVOKABLE [[nodiscard]] bool cursorIsDirectory() const {
+  Q_INVOKABLE [[nodiscard]] bool cursorIsDirectory() {
+    flushReconciliation();
     return filter_.index(cursor(), 0).data(DirectoryRoles::IsDirRole).toBool();
   }
   Q_INVOKABLE void setChoice(int index, const QString& identifier);
@@ -145,7 +147,7 @@ class Controller : public QObject {
   void navigateTo(const QByteArray& path, bool recordHistory);
   void syncPreview();
   void initializeLocation();
-  void refreshSearch();
+  friend class ::PortalTests;
   void startValidation(bool overwriteConfirmed);
   void finish(const QList<QByteArray>& paths);
   void invalidateValidation();
@@ -155,6 +157,7 @@ class Controller : public QObject {
   HolonightFileBrowser::DirectoryReader* reader_;
   DirectoryProxyModel sorted_;
   EntryFilter filter_;
+  SearchCoordinator search_;
   QList<QByteArray> history_;
   int history_index_ = -1;
   QByteArray folder_;
@@ -170,11 +173,9 @@ class Controller : public QObject {
   QTimer reconciliation_;
   bool directory_dirty_ = false;
   int filter_index_ = -1;
-  quint64 search_generation_ = 0;
   quint64 validation_generation_ = 0;
   quint64 navigation_generation_ = 0;
   quint64 filename_generation_ = 0;
-  std::shared_ptr<std::atomic_bool> search_cancel_;
   std::shared_ptr<std::atomic_bool> validation_cancel_;
   bool initializing_ = true;
   bool validating_ = false;
