@@ -1,6 +1,9 @@
 #pragma once
+#include "app_chooser.h"
 #include "controller.h"
 #include "settings.h"
+
+#include <memory>
 #ifdef HOLONIGHT_PORTAL_ACCESS
 #include "access.h"
 #endif
@@ -24,23 +27,27 @@ class Presenter : public QObject {
   using QObject::QObject;
   virtual bool show(Controller* controller, const Options& options) = 0;
   virtual void close(Controller* controller) = 0;
+  virtual bool show(AppChooser* /*chooser*/, const Options& /*options*/) { return false; }
+  virtual void close(AppChooser* /*chooser*/) {}
 };
 class Backend;
 class Request : public QDBusVirtualObject {
   Q_OBJECT
  public:
-  Request(Backend* backend, QDBusMessage call, Options options);
+  Request(Backend* backend, QDBusMessage call, std::unique_ptr<AppChooser> chooser);
   Request(Backend* backend, QDBusMessage call, Options options, HolonightFileBrowser::ImageRuntimeOptions runtime);
   [[nodiscard]] QString introspect(const QString& path) const override;
   bool handleMessage(const QDBusMessage& message, const QDBusConnection& connection) override;
-  Controller* controller() { return &controller_; }
+  Controller* controller() { return controller_.get(); }
+  AppChooser* chooser() { return chooser_.get(); }
   [[nodiscard]] const QDBusMessage& call() const { return call_; }
   void complete(uint response, const QVariantMap& results);
 
  private:
   Backend* backend_;
   QDBusMessage call_;
-  Controller controller_;
+  std::unique_ptr<Controller> controller_;
+  std::unique_ptr<AppChooser> chooser_;
   QDBusServiceWatcher owner_;
   bool completed_ = false;
 };
@@ -68,6 +75,8 @@ class Backend : public QDBusVirtualObject {
   void connectionLost();
 
  private:
+  bool handleAppChooser(const QDBusMessage& message, const QDBusConnection& connection);
+  bool registerRequest(Request* request);
   HolonightFileBrowser::ImageRuntimeOptions runtime_;
   QDBusConnection connection_;
   Presenter* presenter_;

@@ -2,9 +2,11 @@
 #include <QObject>
 #include <QTimer>
 
+#include <functional>
 #include <memory>
 class QWindow;
 namespace Portal {
+bool requestActivationToken(QWindow* window, QObject* context, std::function<void(const QString&)> callback);
 // Private native integration; no GuiPrivate types escape this header.
 class WaylandParent : public QObject {
   Q_OBJECT

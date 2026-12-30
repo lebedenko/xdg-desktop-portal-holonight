@@ -1,4 +1,5 @@
 #include "demo_controller.h"
+#include "presenter.h"
 
 #include <QDBusArgument>
 #include <QDBusObjectPath>
@@ -8,6 +9,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QTest>
+#include <QUrl>
 
 class DemoService : public QDBusVirtualObject {
  public:
@@ -91,6 +93,51 @@ class DemoTests : public QObject {
     bus.unregisterObject(Portal::DesktopPath);
     bus.unregisterService(Portal::BusName);
   }
+  void openWith() {
+    auto bus = QDBusConnection::sessionBus();
+    DemoService service;
+    QVERIFY(bus.registerService(Portal::BusName));
+    QVERIFY(bus.registerVirtualObject(Portal::DesktopPath, &service));
+    DemoController demo(QDBusConnection::connectToBus(QDBusConnection::SessionBus, "demo-test-client"));
+    demo.ready("wayland:test");
+    demo.request(6);
+    QTRY_COMPARE(service.calls.size(), 1);
+    const auto appCall = service.calls.last();
+    QCOMPARE(appCall.interface(), "org.freedesktop.impl.portal.AppChooser");
+    QCOMPARE(appCall.member(), "ChooseApplication");
+    QCOMPARE(appCall.signature(), "ossasa{sv}");
+    QCOMPARE(appCall.arguments().at(2).toString(), "wayland:test");
+    QVERIFY(!appCall.arguments().at(3).toStringList().isEmpty());
+    const auto appOptions = qdbus_cast<QVariantMap>(appCall.arguments().at(4));
+    QCOMPARE(appOptions.value("content_type").toString(), "image/png");
+    QVERIFY(QFile::exists(QUrl(appOptions.value("uri").toString()).toLocalFile()));
+    QVERIFY(bus.send(appCall.createReply({0U, QVariantMap{{"choice", "viewer.desktop"}}})));
+    QTRY_VERIFY(demo.enabled());
+    QVERIFY(demo.log().contains("viewer.desktop"));
+    bus.unregisterObject(Portal::DesktopPath);
+    bus.unregisterService(Portal::BusName);
+  }
+  void openWithDialog() {
+    auto broker = QDBusConnection::connectToBus(QDBusConnection::SessionBus, "demo-broker");
+    QVERIFY(broker.registerService("org.freedesktop.portal.Desktop"));
+    Portal::QmlPresenter presenter;
+    Portal::Backend backend(QDBusConnection::sessionBus(), &presenter);
+    QVERIFY(backend.start());
+    DemoController demo(broker);
+    demo.ready({});
+    demo.request(6);
+    QTRY_COMPARE(backend.activeRequests(), 1);
+    QTRY_VERIFY(!QGuiApplication::topLevelWindows().isEmpty());
+    auto* window = QGuiApplication::topLevelWindows().first();
+    QCOMPARE(window->title(), "Open With");
+    QVERIFY(window->findChild<QQuickItem*>("appList"));
+    window->close();
+    QTRY_VERIFY(demo.enabled());
+    QVERIFY(demo.log().contains("Open With cancelled"));
+    QCOMPARE(backend.activeRequests(), 0);
+    QVERIFY(broker.unregisterService("org.freedesktop.portal.Desktop"));
+    QDBusConnection::disconnectFromBus("demo-broker");
+  }
   void qmlBindings() {
     DemoController demo(QDBusConnection::sessionBus());
     QQmlEngine engine;
@@ -111,7 +158,8 @@ class DemoTests : public QObject {
       }
     };
     visit(visit, root);
-    QCOMPARE(buttons.size(), 6);
+    QCOMPARE(buttons.size(), 7);
+    QCOMPARE(buttons.last()->property("text").toString(), "Open With");
     for (auto* button : buttons) {
       QVERIFY(!button->isEnabled());
     }

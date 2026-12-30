@@ -19,7 +19,7 @@ Rectangle {
             columns: 3
             Layout.fillWidth: true
             Repeater {
-                model: ["Open file", "Open multiple files", "Select folder", "Select multiple folders", "Save file", "Save multiple files"]
+                model: ["Open file", "Open multiple files", "Select folder", "Select multiple folders", "Save file", "Save multiple files", "Open With"]
                 Controls.Button {
                     required property int index
                     required property string modelData

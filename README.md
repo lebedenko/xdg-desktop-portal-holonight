@@ -2,15 +2,15 @@
 
 For current build, test, container acceptance and provider workflows, see [DEVELOPMENT.md](DEVELOPMENT.md).
 
-Standalone Qt Quick backend for `org.freedesktop.impl.portal.FileChooser` and
-`org.freedesktop.impl.portal.Settings`.
+Standalone Qt Quick backend for `org.freedesktop.impl.portal.FileChooser`,
+`org.freedesktop.impl.portal.AppChooser` and `org.freedesktop.impl.portal.Settings`.
 Implements OpenFile, SaveFile, SaveFiles and independently cancellable Request objects.
 Settings reads and watches the canonical appearance document through installed
 `Holonight::AppearanceReader`, without the shell. Only changed projected values
 emit notifications; invalid updates retain the last valid appearance.
 
 Requires C++23, Qt >= 6.11 (including matching GuiPrivate development headers),
-wayland-client, wayland-protocols, wayland-scanner and installed HoloNight packages:
+gio-unix-2.0, wayland-client, wayland-protocols, wayland-scanner and installed HoloNight packages:
 HolonightFileBrowser Core/Quick/Search and HolonightQt Appearance/ThemeCatalog. The browsing package now comes
 from the independent `holonight-file-browser` repository. CI pins its published revision
 in `scripts/ci/providers.json`; use `task check -- --siblings /path/to/umbrella` to test
@@ -62,6 +62,34 @@ publish Settings. Replace `holonight-filechooser` with `holonight` in personal p
 configuration manually; no compatibility alias is installed. The umbrella installer
 transfers unchanged descriptor ownership and preserves modified legacy files.
 See [the local design](docs/sdd/unified-backend/DESIGN.md).
+
+## Open With
+
+In the active `portals.conf` or desktop-specific `<desktop>-portals.conf`, add this
+entry under `[preferred]` and start a new session.
+
+```ini
+org.freedesktop.impl.portal.AppChooser=holonight
+```
+
+A file manager using the OpenURI portal with `ask=true` can then show HoloNight’s
+Open With dialog. The portal broker supplies the applications and launches the
+choice. File managers with a built-in chooser control their own Open With action.
+
+Use Ctrl+F to search, Down to enter the list, arrows to move the keyboard cursor,
+Space to select and Enter to open. Double-click opens a row. Escape cancels.
+The checkbox starts unchecked. Checking **Always use this application** writes
+the default for the file type through GIO in the current user’s desktop settings.
+This affects other applications that use the same associations. If saving fails,
+retry or uncheck the box to open once.
+
+For manual acceptance, use a disposable file type with two installed handlers.
+Open a local image from a portal-aware file manager and check parenting, modality,
+the preview and the current handler. Cancel and verify that nothing launches.
+Open once with the other handler and verify the launch. Repeat with the checkbox
+checked, then reopen the chooser and confirm the new Default badge. Check that
+ordinary opening uses the saved handler and restore the original association.
+See the [AppChooser design](docs/sdd/app-chooser.md).
 
 ## Staged Screenshot and PickColor
 

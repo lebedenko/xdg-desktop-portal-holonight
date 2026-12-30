@@ -13,12 +13,14 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QWindow>
 #include <QtGui/qpa/qplatformwindow_p.h>
 
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <wayland-client.h>
 
 // A manual native host. It never moves the pointer, activates a window or synthesizes input.
@@ -133,7 +135,8 @@ struct Probe {
     return true;
   }
   bool start() {
-    const bool backendReady = backend.start();
+    const bool backendReady =
+        backend.start() && (mode != "--demo" || broker.registerService("org.freedesktop.portal.Desktop"));
     if (mode == "--demo") {
       if (!showDemo()) {
         return false;
@@ -237,6 +240,23 @@ struct Probe {
   }
 };
 int main(int argc, char** argv) {
+  // GIO caches XDG directories. Isolate demo associations before initializing Qt or GIO.
+  std::optional<QTemporaryDir> demoConfig;
+  if (argc > 1 && QString::fromLocal8Bit(argv[1]) == "--demo") {
+    demoConfig.emplace();
+    if (!demoConfig->isValid()) {
+      return 1;
+    }
+    const auto original = qEnvironmentVariable("XDG_CONFIG_HOME", QDir::homePath() + "/.config");
+    for (const auto* name : {"holonight", "user-dirs.dirs"}) {
+      const auto source = original + "/" + name;
+      if (QFile::exists(source) && !QFile::link(source, demoConfig->filePath(name))) {
+        return 1;
+      }
+    }
+    qputenv("XDG_CONFIG_DIRS", original.toUtf8() + ":" + qEnvironmentVariable("XDG_CONFIG_DIRS", "/etc/xdg").toUtf8());
+    qputenv("XDG_CONFIG_HOME", demoConfig->path().toUtf8());
+  }
   QGuiApplication app(argc, argv);
   QQuickStyle::setStyle("Holonight");
   auto arguments = QGuiApplication::arguments();

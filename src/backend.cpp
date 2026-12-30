@@ -1,19 +1,42 @@
 #include "backend.h"
 
+#include <QDBusConnectionInterface>
 #include <QDBusMetaType>
 #include <QDBusObjectPath>
 
 namespace Portal {
-Request::Request(Backend* backend, QDBusMessage call, Options options)
-    : Request(backend, std::move(call), std::move(options), HolonightFileBrowser::defaultImageRuntimeOptions()) {}
+namespace {
+constexpr auto Broker = "org.freedesktop.portal.Desktop";
+constexpr auto AppInterface = "org.freedesktop.impl.portal.AppChooser";
+
+bool isBroker(const QDBusConnection& connection, const QString& sender) {
+  const auto owner = connection.interface()->serviceOwner(Broker);
+  return owner.isValid() && !sender.isEmpty() && owner.value() == sender;
+}
+}  // namespace
+
+Request::Request(Backend* backend, QDBusMessage call, std::unique_ptr<AppChooser> chooser)
+    : QDBusVirtualObject(backend),
+      backend_(backend),
+      call_(std::move(call)),
+      chooser_(std::move(chooser)),
+      owner_(Broker, backend->connection(), QDBusServiceWatcher::WatchForOwnerChange) {
+  connect(chooser_.get(), &AppChooser::completed, this, &Request::complete);
+  connect(&owner_, &QDBusServiceWatcher::serviceOwnerChanged, this,
+          [this](const QString&, const QString&, const QString& owner) {
+            if (owner != call_.service()) {
+              complete(1, {});
+            }
+          });
+}
 Request::Request(Backend* backend, QDBusMessage call, Options options,
                  HolonightFileBrowser::ImageRuntimeOptions runtime)
     : QDBusVirtualObject(backend),
       backend_(backend),
       call_(std::move(call)),
-      controller_(std::move(options), std::move(runtime)),
+      controller_(std::make_unique<Controller>(std::move(options), std::move(runtime))),
       owner_(call_.service(), backend->connection(), QDBusServiceWatcher::WatchForUnregistration) {
-  connect(&controller_, &Controller::completed, this, &Request::complete);
+  connect(controller_.get(), &Controller::completed, this, &Request::complete);
   connect(&owner_, &QDBusServiceWatcher::serviceUnregistered, this, [this] { complete(1, {}); });
 }
 QString Request::introspect(const QString& /*path*/) const {
@@ -23,7 +46,7 @@ bool Request::handleMessage(const QDBusMessage& message, const QDBusConnection& 
   if (message.interface() != "org.freedesktop.impl.portal.Request" || message.member() != "Close") {
     return false;
   }
-  if (message.service() != call_.service()) {
+  if (message.service() != call_.service() || (chooser_ && !isBroker(connection, message.service()))) {
     connection.send(
         message.createErrorReply(QDBusError::AccessDenied, "Only the requesting broker may close this request."));
     return true;
@@ -41,7 +64,11 @@ void Request::complete(uint response, const QVariantMap& results) {
     return;
   }
   completed_ = true;
-  controller_.stop();
+  if (chooser_) {
+    chooser_->stop();
+  } else {
+    controller_->stop();
+  }
   backend_->retire(this, response, results);
 }
 Backend::Backend(QDBusConnection connection, Presenter* presenter, QObject* parent)
@@ -137,6 +164,17 @@ QString Backend::introspect(const QString& /*path*/) const {
 #ifdef HOLONIGHT_PORTAL_ACCESS
   xml += AccessPortal::introspection();
 #endif
+  xml += R"(<interface name="org.freedesktop.impl.portal.AppChooser">
+    <property name="version" type="u" access="read"/>
+    <method name="ChooseApplication">
+      <arg name="handle" type="o" direction="in"/><arg name="app_id" type="s" direction="in"/>
+      <arg name="parent_window" type="s" direction="in"/><arg name="choices" type="as" direction="in"/>
+      <arg name="options" type="a{sv}" direction="in"/><arg name="response" type="u" direction="out"/>
+      <arg name="results" type="a{sv}" direction="out"/>
+    </method>
+    <method name="UpdateChoices">
+      <arg name="handle" type="o" direction="in"/><arg name="choices" type="as" direction="in"/>
+    </method></interface>)";
   return xml;
 }
 bool Backend::handleMessage(const QDBusMessage& message, const QDBusConnection& connection) {
@@ -162,6 +200,10 @@ bool Backend::handleMessage(const QDBusMessage& message, const QDBusConnection& 
 #endif
   if (message.interface() == "org.freedesktop.impl.portal.Settings") {
     return settings_.handleMessage(message, connection);
+  }
+  if (message.interface() == AppInterface || (message.interface() == "org.freedesktop.DBus.Properties" &&
+                                              message.arguments().value(0).toString() == AppInterface)) {
+    return handleAppChooser(message, connection);
   }
   if (message.interface() != "org.freedesktop.impl.portal.FileChooser") {
     return false;
@@ -189,19 +231,99 @@ bool Backend::handleMessage(const QDBusMessage& message, const QDBusConnection& 
   const auto options = decodeOptions(operation, args[3].toString(), args[2].toString(), decode<QVariantMap>(args[4]));
   message.setDelayedReply(true);
   auto* request = new Request(this, message, options, runtime_);
-  if (!connection_.registerVirtualObject(handle, request)) {
-    connection.send(message.createReply({QVariant::fromValue(2U), QVariantMap{}}));
-    request->deleteLater();
-    return true;
-  }
-  requests_.insert(handle, request);
-  if (!presenter_->show(request->controller(), options)) {
+  if (registerRequest(request) && !presenter_->show(request->controller(), options)) {
     request->complete(2, {});
   }
   return true;
 }
+bool Backend::registerRequest(Request* request) {
+  const auto handle = request->call().arguments()[0].value<QDBusObjectPath>().path();
+  if (!connection_.registerVirtualObject(handle, request)) {
+    connection_.send(request->call().createReply({QVariant::fromValue(2U), QVariantMap{}}));
+    request->deleteLater();
+    return false;
+  }
+  requests_.insert(handle, request);
+  return true;
+}
+
+namespace {
+bool appProperties(const QDBusMessage& message, const QDBusConnection& connection) {
+  const auto args = message.arguments();
+  if (message.member() == "GetAll" && message.signature() == "s") {
+    return connection.send(message.createReply(QVariant::fromValue(QVariantMap{{"version", 2U}})));
+  }
+  if (message.member() == "Get" && message.signature() == "ss") {
+    if (args[1].toString() != "version") {
+      return connection.send(message.createErrorReply(QDBusError::UnknownProperty, "Unknown AppChooser property."));
+    }
+    return connection.send(message.createReply(QVariant::fromValue(QDBusVariant(2U))));
+  }
+  if (message.member() == "Set" && message.signature() == "ssv") {
+    return connection.send(
+        message.createErrorReply(QDBusError::PropertyReadOnly, "AppChooser properties are read-only."));
+  }
+  return connection.send(message.createErrorReply(QDBusError::InvalidArgs, "Invalid AppChooser property arguments."));
+}
+}  // namespace
+
+bool Backend::handleAppChooser(const QDBusMessage& message, const QDBusConnection& connection) {
+  const auto args = message.arguments();
+  const auto invalid = [&] {
+    return connection.send(message.createErrorReply(QDBusError::InvalidArgs, "Invalid AppChooser arguments."));
+  };
+  if (message.interface() != AppInterface) {
+    return appProperties(message, connection);
+  }
+  const bool update = message.member() == "UpdateChoices";
+  if (!update && message.member() != "ChooseApplication") {
+    return false;
+  }
+  if (!isBroker(connection, message.service())) {
+    return connection.send(
+        message.createErrorReply(QDBusError::AccessDenied, "Only the current portal broker may choose applications."));
+  }
+  if (message.signature() != (update ? "oas" : "ossasa{sv}")) {
+    return invalid();
+  }
+  const auto handle = args[0].value<QDBusObjectPath>().path();
+  if (update) {
+    auto* request = requests_.value(handle);
+    if (request == nullptr || request->chooser() == nullptr || request->call().service() != message.service()) {
+      return connection.send(message.createErrorReply(QDBusError::UnknownObject, "No matching application request."));
+    }
+    request->chooser()->update(args[1].toStringList());
+    return connection.send(message.createReply());
+  }
+  const auto values = decode<QVariantMap>(args[4]);
+  for (const auto* key : {"last_choice", "content_type", "uri", "filename", "activation_token"}) {
+    if (values.contains(key) && values.value(key).metaType() != QMetaType::fromType<QString>()) {
+      return invalid();
+    }
+  }
+  if (values.contains("modal") && values.value("modal").metaType() != QMetaType::fromType<bool>()) {
+    return invalid();
+  }
+  if (stopping_ || requests_.contains(handle) || handle == DesktopPath || handle == "/") {
+    return connection.send(message.createReply({QVariant::fromValue(2U), QVariantMap{}}));
+  }
+  Options options;
+  options.parent = args[2].toString();
+  options.modal = values.value("modal", true).toBool();
+  message.setDelayedReply(true);
+  auto* request = new Request(this, message, std::make_unique<AppChooser>(args[3].toStringList(), values, runtime_));
+  if (registerRequest(request) && !presenter_->show(request->chooser(), options)) {
+    request->complete(2, {});
+  }
+  return true;
+}
+
 void Backend::retire(Request* request, uint response, const QVariantMap& results) {
-  presenter_->close(request->controller());
+  if (request->chooser() != nullptr) {
+    presenter_->close(request->chooser());
+  } else {
+    presenter_->close(request->controller());
+  }
   const auto handle = request->call().arguments()[0].value<QDBusObjectPath>().path();
   connection_.unregisterObject(handle);
   requests_.remove(handle);

@@ -45,7 +45,7 @@ def main():
         assert unit["Service"]["Type"] == "dbus"
         assert unit["Service"]["BusName"] == "org.freedesktop.impl.portal.desktop.holonight"
         assert shlex.split(unit["Service"]["ExecStart"]) == shlex.split(command)
-        interfaces = "Interfaces=org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.Settings;"
+        interfaces = "Interfaces=org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.AppChooser;org.freedesktop.impl.portal.Settings;"
         if screenshot_enabled:
             interfaces += "org.freedesktop.impl.portal.Screenshot;"
         assert interfaces in descriptor.read_text().splitlines()

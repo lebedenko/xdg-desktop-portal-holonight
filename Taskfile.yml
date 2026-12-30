@@ -3,7 +3,7 @@ vars:
   PRESET: '{{default "dev" .PRESET}}'
 tasks:
   demo:
-    desc: Launch the development file-picker demo on a private D-Bus session
+    desc: Launch the development file-picker and Open With demo on a private D-Bus session
     cmds:
     - task: build
       vars:

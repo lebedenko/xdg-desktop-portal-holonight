@@ -32,10 +32,13 @@ cross-project work uses one umbrella contract note. Keep execution logs out of G
 
 ## File-picker demo
 
-Run `task demo` to build the development preset and open a window with six picker
-buttons and a selectable, scrollable activity log. The native probe hosts the
+Run `task demo` to build the development preset and open a window with six file-picker
+buttons, an Open With button and a selectable, scrollable activity log. The native probe hosts the
 locally built backend on a new private D-Bus session; no installation or desktop
 portal configuration changes are needed. Existing native probe modes remain available.
+Open With uses the sample PNG in `docs/mockups` and lists installed PNG handlers.
+It logs the selected application ID. Default changes apply only during the demo
+session and are discarded when the demo exits.
 The demo starts in the home directory. Save operations return destination URIs
 without creating files. Close the demo window to shut down pending requests and
 the local backend.

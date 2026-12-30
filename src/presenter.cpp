@@ -26,7 +26,22 @@ QmlPresenter::QmlPresenter(ParentFactory factory, QObject* parent)
 }
 QmlPresenter::~QmlPresenter() { qDeleteAll(windows_); }
 bool QmlPresenter::show(Controller* controller, const Options& options) {
-  QQmlComponent component(&engine_, QUrl("qrc:/qt/qml/HolonightPortal/Chooser.qml"));
+  return showWindow(controller, QUrl("qrc:/qt/qml/HolonightPortal/Chooser.qml"), options);
+}
+bool QmlPresenter::show(AppChooser* chooser, const Options& options) {
+  if (!showWindow(chooser, QUrl("qrc:/qt/qml/HolonightPortal/AppChooser.qml"), options)) {
+    return false;
+  }
+  auto* window = windows_.value(chooser);
+  connect(chooser, &AppChooser::activationRequested, window, [window, chooser] {
+    if (!requestActivationToken(window, chooser, [chooser](const QString& token) { chooser->finish(token); })) {
+      chooser->finish({});
+    }
+  });
+  return true;
+}
+bool QmlPresenter::showWindow(QObject* controller, const QUrl& url, const Options& options) {
+  QQmlComponent component(&engine_, url);
   auto* object = component.createWithInitialProperties({{"controller", QVariant::fromValue(controller)}});
   auto* window = qobject_cast<QWindow*>(object);
   if (window == nullptr) {
@@ -42,7 +57,9 @@ bool QmlPresenter::show(Controller* controller, const Options& options) {
   adapter->prepare();
   return true;
 }
-void QmlPresenter::close(Controller* controller) {
+void QmlPresenter::close(Controller* controller) { closeWindow(controller); }
+void QmlPresenter::close(AppChooser* chooser) { closeWindow(chooser); }
+void QmlPresenter::closeWindow(QObject* controller) {
   if (auto* window = windows_.take(controller)) {
     qDeleteAll(window->findChildren<WaylandParent*>(QString{}, Qt::FindDirectChildrenOnly));
     window->hide();

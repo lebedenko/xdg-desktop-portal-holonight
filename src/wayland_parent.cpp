@@ -13,6 +13,17 @@
 #include <wayland-client.h>
 
 namespace Portal {
+bool requestActivationToken(QWindow* window, QObject* context, std::function<void(const QString&)> callback) {
+  auto* app = qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>();
+  auto* native = window->nativeInterface<QNativeInterface::Private::QWaylandWindow>();
+  if (app == nullptr || native == nullptr || native->surface() == nullptr || app->lastInputSerial() == 0) {
+    return false;
+  }
+  QObject::connect(native, &QNativeInterface::Private::QWaylandWindow::xdgActivationTokenCreated, context,
+                   std::move(callback), Qt::SingleShotConnection);
+  native->requestXdgActivationToken(app->lastInputSerial());
+  return true;
+}
 struct WaylandParent::Impl {
   Impl() = default;
   Impl(const Impl&) = delete;

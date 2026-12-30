@@ -1,0 +1,405 @@
+#include "presenter.h"
+#include "wayland_parent.h"
+
+#include <QBuffer>
+#include <QDBusObjectPath>
+#include <QDBusPendingReply>
+#include <QDir>
+#include <QFile>
+#include <QIcon>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+
+#include <fcntl.h>
+#include <unistd.h>
+
+using namespace Portal;
+namespace {
+constexpr auto Broker = "org.freedesktop.portal.Desktop";
+constexpr auto Interface = "org.freedesktop.impl.portal.AppChooser";
+const QVariantMap mime{{"content_type", "text/plain"}};
+const QStringList offered{"missing", "editor", "viewer.desktop", "editor"};
+QString config;
+
+QList<QQuickItem*> visualChildren(QQuickItem* root, const QString& name) {
+  QList<QQuickItem*> matches;
+  for (auto* child : root->childItems()) {
+    if (child->objectName() == name) {
+      matches.append(child);
+    }
+    matches.append(visualChildren(child, name));
+  }
+  return matches;
+}
+
+class RecordingPresenter : public Presenter {
+ public:
+  QList<AppChooser*> dialogs;
+  Options options;
+  bool show(Controller* /*controller*/, const Options& /*options*/) override { return false; }
+  void close(Controller* /*controller*/) override {}
+  bool show(AppChooser* chooser, const Options& settings) override {
+    dialogs.append(chooser);
+    options = settings;
+    return true;
+  }
+  void close(AppChooser* chooser) override { dialogs.removeAll(chooser); }
+};
+
+QDBusPendingCall call(const QDBusConnection& bus, const QString& method, const QVariantList& args,
+                      const QString& interface = Interface) {
+  auto message = QDBusMessage::createMethodCall(BusName, DesktopPath, interface, method);
+  message.setArguments(args);
+  return bus.asyncCall(message);
+}
+
+QDBusPendingCall choose(const QDBusConnection& bus, const QString& handle, const QVariantMap& options = {}) {
+  return call(bus, "ChooseApplication",
+              {QVariant::fromValue(QDBusObjectPath(handle)), "test.app", "wayland:test", offered, options});
+}
+
+void writeFixture(const QString& path, const QByteArray& content) {
+  QFile file(path);
+  QVERIFY(file.open(QIODevice::WriteOnly));
+  QCOMPARE(file.write(content), content.size());
+}
+}  // namespace
+
+// QtTest discovers these non-static slots by name.
+// NOLINTBEGIN(readability-convert-member-functions-to-static)
+class AppChooserTests : public QObject {
+  Q_OBJECT
+  QByteArray appearance_;
+ private slots:
+  void initTestCase() {
+    const auto apps = qEnvironmentVariable("XDG_DATA_HOME") + "/applications/";
+    QVERIFY(QDir().mkpath(apps));
+    const auto system = qEnvironmentVariable("XDG_DATA_DIRS");
+    QVERIFY(QDir().mkpath(system));
+    QVERIFY(QFile::link("/usr/share/mime", system + "/mime"));
+    QVERIFY(QDir().mkpath(config + "/holonight"));
+    QFile fixture(QFINDTESTDATA("appearance.toml"));
+    QVERIFY(fixture.open(QIODevice::ReadOnly));
+    appearance_ = fixture.readAll();
+    writeFixture(config + "/holonight/appearance.toml", appearance_);
+    QImage icon(24, 24, QImage::Format_RGB32);
+    icon.fill(Qt::blue);
+    const auto iconPath = apps + "editor.png";
+    QVERIFY(icon.save(iconPath));
+    const auto theme = system + "/icons/HoloNight";
+    QVERIFY(QDir().mkpath(theme + "/apps"));
+    writeFixture(theme + "/index.theme",
+                 "[Icon Theme]\nName=HoloNight\nDirectories=apps\n[apps]\nSize=24\nType=Fixed\n");
+    QVERIFY(icon.save(theme + "/apps/holonight-shell.png"));
+    QVERIFY(icon.save(theme + "/apps/window-close.png"));
+    QIcon::setThemeSearchPaths({system + "/icons"});
+    QIcon::setThemeName("HoloNight");
+    writeFixture(apps + "editor.desktop",
+                 "[Desktop Entry]\nType=Application\nName=Editor\nComment=Write "
+                 "notes\nExec=/bin/true\nIcon=" +
+                     iconPath.toUtf8() + "\nMimeType=text/plain;\n");
+    writeFixture(apps + "viewer.desktop",
+                 "[Desktop Entry]\nType=Application\nName=Viewer\nExec=/bin/true\nMimeType=text/plain;\n");
+    writeFixture(config + "/mimeapps.list",
+                 "[Default Applications]\ntext/plain=editor.desktop;\n[Added "
+                 "Associations]\ntext/plain=editor.desktop;viewer.desktop;\n");
+  }
+
+  void introspectionAndInvalidCalls() {
+    RecordingPresenter presenter;
+    Backend backend(QDBusConnection::sessionBus(), &presenter);
+    QVERIFY(backend.start());
+    auto broker = QDBusConnection::connectToBus(QDBusConnection::SessionBus, "invalid-broker");
+    QVERIFY(broker.registerService(Broker));
+    const auto other = QDBusConnection::sessionBus();
+    QDBusPendingReply<QString> xml(call(broker, "Introspect", {}, "org.freedesktop.DBus.Introspectable"));
+    QTRY_VERIFY(xml.isFinished());
+    QVERIFY(xml.value().contains("ChooseApplication"));
+    QVERIFY(xml.value().contains("UpdateChoices"));
+    QDBusPendingReply<QDBusVariant> version(
+        call(broker, "Get", {Interface, "version"}, "org.freedesktop.DBus.Properties"));
+    QTRY_VERIFY(version.isFinished());
+    QCOMPARE(version.value().variant().toUInt(), 2U);
+    auto denied = choose(other, "/test/denied");
+    QTRY_VERIFY(denied.isFinished());
+    QCOMPARE(denied.error().type(), QDBusError::AccessDenied);
+    auto invalid = call(broker, "ChooseApplication", {"bad"});
+    QTRY_VERIFY(invalid.isFinished());
+    QCOMPARE(invalid.error().type(), QDBusError::InvalidArgs);
+    auto badOption = choose(broker, "/test/bad", {{"modal", "yes"}});
+    QTRY_VERIFY(badOption.isFinished());
+    QCOMPARE(badOption.error().type(), QDBusError::InvalidArgs);
+    QVERIFY(presenter.dialogs.isEmpty());
+    QVERIFY(broker.unregisterService(Broker));
+    QDBusConnection::disconnectFromBus("invalid-broker");
+  }
+
+  void busLifecycle() {
+    RecordingPresenter presenter;
+    Backend backend(QDBusConnection::sessionBus(), &presenter);
+    QVERIFY(backend.start());
+    auto broker = QDBusConnection::connectToBus(QDBusConnection::SessionBus, "app-broker");
+    QVERIFY(broker.registerService(Broker));
+    const auto other = QDBusConnection::sessionBus();
+    QDBusPendingReply<uint, QVariantMap> first(choose(broker, "/test/one"));
+    QTRY_COMPARE(presenter.dialogs.size(), 1);
+    QVERIFY(presenter.options.modal);
+    QCOMPARE(presenter.options.parent, "wayland:test");
+    QDBusPendingReply<uint, QVariantMap> second(choose(broker, "/test/two", {{"modal", false}}));
+    QTRY_COMPARE(presenter.dialogs.size(), 2);
+    QVERIFY(!presenter.options.modal);
+    QDBusPendingReply<uint, QVariantMap> duplicate(choose(broker, "/test/one"));
+    QTRY_VERIFY(duplicate.isFinished());
+    QCOMPARE(duplicate.value(), 2U);
+    const QVariantList update{QVariant::fromValue(QDBusObjectPath("/test/one")), QStringList{"viewer.desktop"}};
+    auto deniedUpdate = call(other, "UpdateChoices", update);
+    QTRY_VERIFY(deniedUpdate.isFinished());
+    QCOMPARE(deniedUpdate.error().type(), QDBusError::AccessDenied);
+    auto changed = call(broker, "UpdateChoices", update);
+    QTRY_VERIFY(changed.isFinished());
+    QVERIFY(!changed.isError());
+    auto* dialog = presenter.dialogs.first();
+    QVERIFY(dialog->selected().isEmpty());
+    dialog->select("viewer.desktop");
+    dialog->open(false);
+    dialog->finish("new-token");
+    QTRY_VERIFY(first.isFinished());
+    QCOMPARE(first.value(), 0U);
+    QCOMPARE(first.argumentAt<1>().value("choice").toString(), "viewer.desktop");
+    QCOMPARE(first.argumentAt<1>().value("activation_token").toString(), "new-token");
+    QVERIFY(!second.isFinished());
+    auto close = broker.asyncCall(
+        QDBusMessage::createMethodCall(BusName, "/test/two", "org.freedesktop.impl.portal.Request", "Close"));
+    QTRY_VERIFY(close.isFinished());
+    QTRY_VERIFY(second.isFinished());
+    QCOMPARE(second.value(), 1U);
+    QVERIFY(second.argumentAt<1>().isEmpty());
+    QDBusPendingReply<uint, QVariantMap> lost(choose(broker, "/test/lost"));
+    QTRY_COMPARE(backend.activeRequests(), 1);
+    QVERIFY(broker.unregisterService(Broker));
+    QTRY_VERIFY(lost.isFinished());
+    QCOMPARE(lost.value(), 1U);
+    QVERIFY(broker.registerService(Broker));
+    QDBusPendingReply<uint, QVariantMap> stopped(choose(broker, "/test/stop"));
+    QTRY_COMPARE(backend.activeRequests(), 1);
+    backend.shutdown();
+    QTRY_VERIFY(stopped.isFinished());
+    QCOMPARE(stopped.value(), 2U);
+    QVERIFY(stopped.argumentAt<1>().isEmpty());
+    QVERIFY(presenter.dialogs.isEmpty());
+    QDBusConnection::disconnectFromBus("app-broker");
+  }
+
+  void groupingAndSearch() {
+    AppChooser chooser(offered, mime, {});
+    QCOMPARE(chooser.rows().size(), 3);
+    QCOMPARE(chooser.selected(), "editor");
+    QVERIFY(chooser.rows().first().toMap().value("isDefault").toBool());
+    QVERIFY(chooser.canPersist());
+    chooser.filter("NOTES", 1);
+    QCOMPARE(chooser.rows().size(), 1);
+    chooser.filter("missing", 2);
+    QVERIFY(!chooser.canOpen());
+    chooser.select("missing");
+    QVERIFY(chooser.canOpen());
+    QVERIFY(!chooser.canPersist());
+    chooser.filter("desktop", 0);
+    QCOMPARE(chooser.rows().size(), 1);
+    chooser.update({"missing", "viewer.desktop"});
+    QCOMPARE(chooser.selected(), "missing");
+    chooser.update({"viewer.desktop"});
+    QVERIFY(chooser.selected().isEmpty());
+    chooser.select("editor");
+    QVERIFY(!chooser.canOpen());
+    AppChooser last(offered, {{"last_choice", "viewer.desktop"}, {"content_type", "x-scheme-handler/https"}}, {});
+    QCOMPARE(last.selected(), "viewer.desktop");
+    QVERIFY(!last.canPersist());
+  }
+
+  void preview() {
+    for (const auto& uri :
+         {"", "https://example.org/image.png", "file://server/image.png", "file:///no/such/file", "file:///tmp"}) {
+      AppChooser chooser(offered, {{"filename", "image.png"}, {"uri", uri}}, {});
+      QCOMPARE(chooser.details().value("name").toString(), "image.png");
+      QVERIFY(!chooser.preview()->hasEntry());
+    }
+    const auto path = config.toUtf8() + "/image-\xff.png";
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    QVERIFY(buffer.open(QIODevice::WriteOnly));
+    QImage image(12, 8, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    QVERIFY(image.save(&buffer, "PNG"));
+    // The fixture needs a native filename that cannot round-trip through QString.
+    const auto descriptor =
+        ::open(path.constData(), O_WRONLY | O_CREAT, 0600);  // NOLINT(cppcoreguidelines-pro-type-vararg)
+    QVERIFY(descriptor >= 0);
+    QCOMPARE(::write(descriptor, bytes.constData(), bytes.size()), bytes.size());
+    ::close(descriptor);
+    AppChooser chooser(offered, {{"uri", QString::fromLatin1("file://" + path.toPercentEncoding("/"))}},
+                       HolonightFileBrowser::defaultImageRuntimeOptions());
+    chooser.preview()->setRequestedSize(PreviewService::PreviewConsumer::Pane, QSize(160, 160));
+    QTRY_VERIFY(chooser.preview()->hasEntry());
+    QTRY_VERIFY(!chooser.preview()->busy());
+    if (chooser.preview()->hasImage()) {
+      QCOMPARE(chooser.preview()->sourcePixelSize(), QSize(12, 8));
+    } else {
+      // The portable container has no systemd user manager for the isolated decoder.
+      const auto error = chooser.preview()->previewErrorKind();
+      QVERIFY2(error == PreviewService::PreviewErrorKind::RuntimeUnavailable ||
+                   error == PreviewService::PreviewErrorKind::CleanupFailure,
+               qPrintable(chooser.preview()->previewErrorMessage()));
+      QCOMPARE(chooser.preview()->name(), QString::fromUtf8("image-\xff.png"));
+    }
+    QVERIFY(chooser.details().contains("size"));
+    QVERIFY(chooser.details().contains("modified"));
+  }
+
+  void keyboardAndLayout() {
+    QWindow* window = nullptr;
+    AppChooser chooser(offered, mime, {});
+    AppChooser escape(offered, {}, {});
+    QmlPresenter presenter([&](QWindow* created, const QString& parent) {
+      window = created;
+      return new WaylandParent(created, parent, created);
+    });
+    QVERIFY(presenter.show(&chooser, {}));
+    QTRY_VERIFY(window->isVisible());
+    auto* search = window->findChild<QQuickItem*>("appSearch");
+    auto* list = window->findChild<QQuickItem*>("appList");
+    auto* always = window->findChild<QQuickItem*>("alwaysUse");
+    auto* open = window->findChild<QQuickItem*>("openApp");
+    auto* body = window->findChild<QQuickItem*>("appContent");
+    auto* preview = window->findChild<QQuickItem*>("appPreview");
+    auto* header = window->findChild<QQuickItem*>("appHeaderIcon");
+    QVERIFY(search && list && always && open && body && preview && header);
+    auto* close = window->findChild<QQuickItem*>("appClose");
+    QVERIFY(close);
+    const auto right = [](QQuickItem* item) { return item->mapToScene({item->width(), 0}).x(); };
+    const auto sections = visualChildren(list, "appSection");
+    QCOMPARE(sections.size(), 2);
+    for (auto* section : sections) {
+      QVERIFY(section->isVisible());
+      QVERIFY(section->property("effectiveRadius").toReal() > 0);
+      const auto rows = visualChildren(section, "appRow");
+      QVERIFY(!rows.isEmpty());
+      for (qsizetype index = 0; index < rows.size(); ++index) {
+        const auto* row = rows.at(index);
+        const bool hasDivider = index + 1 < rows.size() && !row->property("keyboardCursor").toBool();
+        QCOMPARE(row->property("dividerVisible").toBool(), hasDivider);
+      }
+    }
+    QVERIFY(header->property("source").toString().contains("holonight-shell"));
+    QTRY_VERIFY(!header->property("hasError").toBool());
+    window->resize(1040, 740);
+    QTRY_VERIFY(body->width() > 900);
+    QCOMPARE(right(close), right(body));
+    const auto bottom = [](QQuickItem* item) { return item->mapToScene({0, item->height()}).y(); };
+    const auto center = [](QQuickItem* item) { return item->mapToScene({0, item->height() / 2}).y(); };
+    QTRY_VERIFY(qAbs(bottom(preview) - bottom(body)) <= 1);
+    QTRY_VERIFY(qAbs(bottom(list) - bottom(body)) <= 1);
+    QTRY_VERIFY(qAbs(center(always) - center(open)) <= 1);
+    QVERIFY(!always->property("checked").toBool());
+    QVERIFY(always->isEnabled());
+    const auto color = window->property("color");
+    writeFixture(config + "/holonight/appearance.toml", appearance_.replace("holonight-dark", "holonight-light"));
+    QTRY_VERIFY_WITH_TIMEOUT(window->property("color") != color, 2000);
+    QCOMPARE(chooser.selected(), "editor");
+    window->resize(360, 320);
+    QTRY_VERIFY(body->property("contentHeight").toReal() > body->height());
+    QTRY_VERIFY(open->mapToScene({0, open->height()}).y() <= window->height());
+    always->setProperty("checked", true);
+    QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+    QTRY_VERIFY(search->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_Z);
+    QTRY_VERIFY(!open->isEnabled());
+    QTest::keyClick(window, Qt::Key_Backspace);
+    QTRY_VERIFY(open->isEnabled());
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_VERIFY(list->hasActiveFocus());
+    const auto recommended = visualChildren(list, "appSection").first();
+    const auto rows = visualChildren(recommended, "appRow");
+    QTRY_VERIFY(rows.first()->property("keyboardCursor").toBool());
+    QVERIFY(!rows.first()->property("dividerVisible").toBool());
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_VERIFY(rows.first()->property("dividerVisible").toBool());
+    QCOMPARE(chooser.selected(), "editor");
+    QTest::keyClick(window, Qt::Key_Space);
+    QCOMPARE(chooser.selected(), "viewer.desktop");
+    QVERIFY(!always->property("checked").toBool());
+    QSignalSpy completed(&chooser, &AppChooser::completed);
+    QTest::keyClick(window, Qt::Key_Return);
+    QTRY_COMPARE(completed.size(), 1);
+    QCOMPARE(completed.first()[1].toMap().value("choice").toString(), "viewer.desktop");
+    presenter.close(&chooser);
+    QVERIFY(presenter.show(&escape, {}));
+    QSignalSpy cancelled(&escape, &AppChooser::completed);
+    QTRY_VERIFY(window->isVisible());
+    QTRY_VERIFY(window->isActive());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(cancelled.size(), 1);
+    QCOMPARE(cancelled.first()[0].toUInt(), 1U);
+    presenter.close(&escape);
+  }
+
+  void persistence() {
+    const auto path = config + "/mimeapps.list";
+    QFile defaults(path);
+    QVERIFY(defaults.open(QIODevice::ReadOnly));
+    const auto before = defaults.readAll();
+    defaults.close();
+    AppChooser cancel(offered, mime, {});
+    cancel.select("viewer.desktop");
+    cancel.cancel();
+    QVERIFY(defaults.open(QIODevice::ReadOnly));
+    QCOMPARE(defaults.readAll(), before);
+    defaults.close();
+    AppChooser chooser(offered, mime, {});
+    chooser.select("viewer.desktop");
+    QVERIFY(defaults.rename(path + ".backup"));
+    QVERIFY(QDir().mkdir(path));
+    QSignalSpy completed(&chooser, &AppChooser::completed);
+    chooser.open(true);
+    QVERIFY(!chooser.error().isEmpty());
+    AppChooser once(offered, mime, {});
+    QSignalSpy oneTime(&once, &AppChooser::completed);
+    once.open(true);
+    QVERIFY(!once.error().isEmpty());
+    once.open(false);
+    once.finish({});
+    QCOMPARE(oneTime.size(), 1);
+    QVERIFY(completed.isEmpty());
+    QVERIFY(QDir().rmdir(path));
+    QVERIFY(defaults.rename(path));
+    chooser.open(true);
+    chooser.finish({});
+    QCOMPARE(completed.size(), 1);
+    QVERIFY(defaults.open(QIODevice::ReadOnly));
+    const auto saved = defaults.readAll();
+    QVERIFY2(saved.contains("text/plain=viewer.desktop"), saved.constData());
+    AppChooser reopened(offered, mime, {});
+    QCOMPARE(reopened.selected(), "viewer.desktop");
+  }
+};
+
+// NOLINTEND(readability-convert-member-functions-to-static)
+int main(int argc, char** argv) {
+  QTemporaryDir isolated;
+  if (!isolated.isValid()) {
+    return 1;
+  }
+  config = isolated.filePath("config");
+  qputenv("XDG_CONFIG_HOME", config.toUtf8());
+  qputenv("XDG_DATA_HOME", isolated.filePath("data").toUtf8());
+  qputenv("XDG_DATA_DIRS", isolated.filePath("system").toUtf8());
+  qputenv("XDG_CACHE_HOME", isolated.filePath("cache").toUtf8());
+  QGuiApplication app(argc, argv);
+  QQuickStyle::setStyle("Holonight");
+  AppChooserTests tests;
+  return QTest::qExec(&tests, argc, argv);
+}
+#include "test_app_chooser.moc"

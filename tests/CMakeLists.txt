@@ -24,9 +24,10 @@ set_tests_properties(portal-staged-activation PROPERTIES TIMEOUT 30 ENVIRONMENT
 qt_add_executable(portal-native-probe native_probe.cpp demo_controller.cpp demo_controller.h)
 set_target_properties(portal-native-probe PROPERTIES QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
 target_include_directories(portal-native-probe PRIVATE ${PROJECT_BINARY_DIR})
-target_link_libraries(portal-native-probe PRIVATE portal-presentation Qt6::GuiPrivate Qt6::QuickControls2 PkgConfig::WaylandClient)
+target_link_libraries(portal-native-probe PRIVATE portal-presentation Qt6::GuiPrivate Qt6::QuickControls2 PkgConfig::WaylandClient PkgConfig::Gio)
 qt_add_resources(portal-native-probe chooser PREFIX /qt/qml/HolonightPortal BASE ${PROJECT_SOURCE_DIR}/qml
-  FILES ${PROJECT_SOURCE_DIR}/qml/Chooser.qml ${PROJECT_SOURCE_DIR}/qml/Demo.qml)
+  FILES ${PROJECT_SOURCE_DIR}/qml/Chooser.qml ${PROJECT_SOURCE_DIR}/qml/AppChooser.qml ${PROJECT_SOURCE_DIR}/qml/Demo.qml)
+target_compile_definitions(portal-native-probe PRIVATE DEMO_IMAGE="${PROJECT_SOURCE_DIR}/docs/mockups/app-chooser.png")
 foreach(target portal-tests portal-native-probe)
   target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
 endforeach()
@@ -41,10 +42,11 @@ add_test(NAME portal-settings-tests COMMAND ${DBUS_RUN_SESSION} --config-file=${
 set_tests_properties(portal-settings-tests PROPERTIES TIMEOUT 30)
 
 qt_add_executable(portal-demo-tests test_demo.cpp demo_controller.cpp demo_controller.h)
+target_compile_definitions(portal-demo-tests PRIVATE DEMO_IMAGE="${PROJECT_SOURCE_DIR}/docs/mockups/app-chooser.png")
 set_target_properties(portal-demo-tests PROPERTIES QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
-target_link_libraries(portal-demo-tests PRIVATE portal-core Qt6::Test Qt6::Quick Qt6::QuickControls2)
+target_link_libraries(portal-demo-tests PRIVATE portal-presentation Qt6::Test Qt6::Quick Qt6::QuickControls2 PkgConfig::Gio)
 qt_add_resources(portal-demo-tests demo PREFIX /qt/qml/HolonightPortal BASE ${PROJECT_SOURCE_DIR}/qml
-  FILES ${PROJECT_SOURCE_DIR}/qml/Demo.qml)
+  FILES ${PROJECT_SOURCE_DIR}/qml/Demo.qml ${PROJECT_SOURCE_DIR}/qml/AppChooser.qml)
 add_test(NAME portal-demo-tests COMMAND ${DBUS_RUN_SESSION} --config-file=${CMAKE_CURRENT_SOURCE_DIR}/dbus-session.conf
   -- $<TARGET_FILE:portal-demo-tests>)
 set_tests_properties(portal-demo-tests PROPERTIES TIMEOUT 30 ENVIRONMENT
@@ -78,3 +80,14 @@ if(HOLONIGHT_PORTAL_ACCESS)
   set_tests_properties(portal-access-tests PROPERTIES TIMEOUT 30 ENVIRONMENT
     "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QML_IMPORT_PATH=${runtime_qml}")
 endif()
+
+qt_add_executable(portal-app-chooser-tests test_app_chooser.cpp)
+set_target_properties(portal-app-chooser-tests PROPERTIES QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
+target_link_libraries(portal-app-chooser-tests PRIVATE portal-presentation Qt6::Test Qt6::QuickControls2)
+target_compile_options(portal-app-chooser-tests PRIVATE -Wall -Wextra -Wpedantic)
+qt_add_resources(portal-app-chooser-tests app_chooser PREFIX /qt/qml/HolonightPortal BASE ${PROJECT_SOURCE_DIR}/qml
+  FILES ${PROJECT_SOURCE_DIR}/qml/AppChooser.qml)
+add_test(NAME portal-app-chooser-tests COMMAND ${DBUS_RUN_SESSION} --config-file=${CMAKE_CURRENT_SOURCE_DIR}/dbus-session.conf
+  -- $<TARGET_FILE:portal-app-chooser-tests>)
+set_tests_properties(portal-app-chooser-tests PROPERTIES TIMEOUT 30 ENVIRONMENT
+  "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QML_IMPORT_PATH=${runtime_qml}")

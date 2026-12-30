@@ -38,6 +38,7 @@ endif()
 find_package(HolonightFileBrowser CONFIG REQUIRED COMPONENTS Core Quick Search Preview PreviewQuick)
 find_package(HolonightSearch CONFIG REQUIRED)
 find_package(PkgConfig REQUIRED)
+pkg_check_modules(Gio REQUIRED IMPORTED_TARGET gio-unix-2.0)
 pkg_check_modules(WaylandClient REQUIRED IMPORTED_TARGET wayland-client)
 pkg_check_modules(WaylandProtocols REQUIRED wayland-protocols)
 # FindPkgConfig's pkg_get_variable splits spaces into a CMake list.
@@ -64,10 +65,10 @@ qt_add_library(portal-core STATIC)
 qt_add_qml_module(portal-core URI HolonightPortal.Private VERSION 1.0 NO_PLUGIN
   DEPENDENCIES QtQml.Models
   OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/qml/HolonightPortal/Private
-  SOURCES src/wire.cpp src/filesystem.cpp src/controller.cpp src/controller.h src/backend.cpp src/settings.cpp src/settings.h)
+  SOURCES src/app_chooser.cpp src/app_chooser.h src/wire.cpp src/filesystem.cpp src/controller.cpp src/controller.h src/backend.cpp src/settings.cpp src/settings.h)
 target_sources(portal-core PRIVATE src/search_coordinator.cpp src/search_coordinator.h)
 target_include_directories(portal-core PUBLIC src)
-target_link_libraries(portal-core PUBLIC HolonightQt::Appearance HolonightQt::ThemeCatalog Qt6::DBus Qt6::Concurrent HolonightFileBrowser::Preview HolonightFileBrowser::Search HolonightSearch::Search)
+target_link_libraries(portal-core PRIVATE PkgConfig::Gio PUBLIC HolonightQt::Appearance HolonightQt::ThemeCatalog Qt6::DBus Qt6::Concurrent HolonightFileBrowser::Preview HolonightFileBrowser::Search HolonightSearch::Search)
 option(HOLONIGHT_PORTAL_SCREENSHOT "Enable the Wayland Screenshot and PickColor backend" OFF)
 set(SCREENSHOT_INTERFACE "")
 if(HOLONIGHT_PORTAL_SCREENSHOT)
@@ -103,10 +104,11 @@ foreach(target portal-core portal-wayland portal-presentation)
   target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
 endforeach()
 qt_add_executable(xdg-desktop-portal-holonight src/main.cpp)
+set_source_files_properties(qml/AppChooser.qml PROPERTIES QT_RESOURCE_ALIAS AppChooser.qml)
 set_source_files_properties(qml/Chooser.qml PROPERTIES QT_RESOURCE_ALIAS Chooser.qml)
 qt_add_qml_module(xdg-desktop-portal-holonight URI HolonightPortal VERSION 1.0
   RESOURCE_PREFIX /qt/qml IMPORT_PATH ${CMAKE_CURRENT_BINARY_DIR}/qml ${QML_IMPORT_PATH}
-  QML_FILES qml/Chooser.qml ${access_qml} NO_IMPORT_SCAN)
+  QML_FILES qml/Chooser.qml qml/AppChooser.qml ${access_qml} NO_IMPORT_SCAN)
 target_link_libraries(xdg-desktop-portal-holonight PRIVATE portal-presentation Qt6::QuickControls2)
 target_compile_options(xdg-desktop-portal-holonight PRIVATE -Wall -Wextra -Wpedantic)
 install(TARGETS xdg-desktop-portal-holonight RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR})

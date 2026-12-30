@@ -23,7 +23,7 @@ if shlex.split(command) != ['/usr/libexec/xdg-desktop-portal-holonight']:
 
 descriptor = root / 'usr/share/xdg-desktop-portal/portals/holonight.portal'
 assert 'DBusName=org.freedesktop.impl.portal.desktop.holonight' in descriptor.read_text()
-assert 'Interfaces=org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.Settings;' in descriptor.read_text()
+assert 'Interfaces=org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.AppChooser;org.freedesktop.impl.portal.Settings;' in descriptor.read_text()
 assert 'Name=org.freedesktop.impl.portal.desktop.holonight' in service.read_text()
 assert 'SystemdService=xdg-desktop-portal-holonight.service' in service.read_text()
 print(f'Release payload: PASS ({len(expected)} production files)')
