@@ -16,6 +16,7 @@ struct Validation {
   QList<QByteArray> paths;
   QString error;
   bool overwrite = false;
+  qsizetype candidate_probes = 0;
 };
 Validation validate(Operation operation, bool directory, const QList<QByteArray>& paths, const Names& names,
                     const std::shared_ptr<std::atomic_bool>& cancelled);

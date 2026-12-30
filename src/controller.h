@@ -3,6 +3,7 @@
 
 #include <QSet>
 #include <QSortFilterProxyModel>
+#include <QTimer>
 #include <QtQml/qqmlregistration.h>
 
 #include <HolonightFileBrowser/breadcrumb_adapter.h>
@@ -120,7 +121,6 @@ class Controller : public QObject {
   Q_INVOKABLE void pointerSelect(int row, int modifiers = 0);
   Q_INVOKABLE bool selectionKey(int key, int modifiers, bool repeat);
   HolonightFileBrowser::SelectionSession* selection() { return &selection_; }
-  void syncSelection();
   Q_INVOKABLE void activate(int row);
   Q_INVOKABLE void toggle(int row);
   Q_INVOKABLE void search(const QString& query);
@@ -164,7 +164,11 @@ class Controller : public QObject {
   QString explanation_;
   QString query_;
   Holonight::NavigationCursor cursor_;
-  void reconcileCursor();
+  void scheduleReconciliation();
+  void flushReconciliation();
+  void reconcileRows();
+  QTimer reconciliation_;
+  bool directory_dirty_ = false;
   int filter_index_ = -1;
   quint64 search_generation_ = 0;
   quint64 validation_generation_ = 0;

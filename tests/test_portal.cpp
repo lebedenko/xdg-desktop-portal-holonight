@@ -355,6 +355,22 @@ class PortalTests : public QObject {
     QVERIFY(localUri("relative").isEmpty());
     QVERIFY(localUri(QByteArray("/a\0b", 4)).isEmpty());
   }
+  void saveCandidateProbes() {
+    QTemporaryDir temp;
+    const auto folder = QFile::encodeName(temp.path());
+    auto token = std::make_shared<std::atomic_bool>(false);
+    const auto duplicates = validate(Operation::SaveMany, true, {folder}, Names(2000, "same.txt"), token);
+    QCOMPARE(duplicates.paths.size(), 2000);
+    QCOMPARE(duplicates.candidate_probes, 2000);
+    QCOMPARE(duplicates.paths.back(), folder + "/same (1999).txt");
+    writeFile(folder + "/a.txt");
+    const auto overlap = validate(Operation::SaveMany, true, {folder}, {"a.txt", "a (1).txt", "a.txt"}, token);
+    QCOMPARE(overlap.paths, (Names{folder + "/a (1).txt", folder + "/a (1) (1).txt", folder + "/a (2).txt"}));
+    QCOMPARE(overlap.candidate_probes, 4);
+    QVERIFY(!validate(Operation::SaveMany, true, {folder}, {QByteArray(256, 'a')}, token).error.isEmpty());
+    token->store(true);
+    QVERIFY(validate(Operation::SaveMany, true, {folder}, {"a.txt"}, token).paths.isEmpty());
+  }
   void saveCollisionsLeaveFilesystemUnchanged() {
     QTemporaryDir temp;
     const auto folder = QFile::encodeName(temp.path());
@@ -456,6 +472,34 @@ class PortalTests : public QObject {
     QCOMPARE(done.front()[0].toUInt(), 0U);
     QCOMPARE(done.front()[1].toMap().value("uris").toStringList(),
              QStringList{localUri(joinPath(folder, "file2.txt"))});
+  }
+  void fragmentedFiltering() {
+    QTemporaryDir temp;
+    const auto folder = QFile::encodeName(temp.path());
+    for (int i = 0; i < 40; ++i) {
+      writeFile(folder + "/" + QByteArray::number(100 + i) + (i % 2 ? ".txt" : ".png"));
+    }
+    auto options = folderOptions(folder);
+    options.multiple = true;
+    options.filters = {{.name = "All", .patterns = {}}, {.name = "Text", .patterns = {{.kind = 0, .value = "*.txt"}}}};
+    Controller controller(options);
+    QTRY_VERIFY(!controller.busy());
+    controller.pointerSelect(0);
+    QSignalSpy changes(&controller, &Controller::cursorChanged);
+    QSignalSpy removals(controller.entries(), &QAbstractItemModel::rowsRemoved);
+    controller.setFilterIndex(1);
+    QCOMPARE(removals.size(), 20);
+    QCOMPARE(changes.size(), 0);
+    QTRY_COMPARE(changes.size(), 1);
+    QCOMPARE(controller.selection()->hiddenSelectedCount(), 1);
+    controller.setFilterIndex(0);
+    controller.pointerSelect(2, Qt::ControlModifier);
+    QCOMPARE(controller.selection()->selected(), (Names{folder + "/100.png", folder + "/102.png"}));
+    QCOMPARE(controller.selection()->hiddenSelectedCount(), 0);
+    controller.setFilterIndex(1);
+    controller.toggle(0);
+    QVERIFY(controller.selection()->selected().contains(folder + "/101.txt"));
+    QCOMPARE(controller.selection()->hiddenSelectedCount(), 2);
   }
   void pointerAndKeyboardSelectionShareMarksAndReconcileRemoval() {
     QTemporaryDir temp;

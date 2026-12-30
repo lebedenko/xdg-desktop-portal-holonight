@@ -1,5 +1,6 @@
 #include "filesystem.h"
 
+#include <QHash>
 #include <QSet>
 
 #include <HolonightFileBrowser/native_path.h>
@@ -79,28 +80,33 @@ Validation validateMany(const QByteArray& folder, const Names& names,
   }
   Validation result;
   QSet<QByteArray> used;
+  QHash<QByteArray, int> nextSuffix;
   for (const auto& supplied : names) {
     const auto name = unterminate(supplied);
     if (!validName(name)) {
       return {.paths = {}, .error = "A filename is empty or contains an invalid path component.", .overwrite = false};
     }
-    int number = 0;
+    auto& next = nextSuffix[name];
     for (;;) {
       if (cancelled->load()) {
         return {};
       }
+      const int number = next++;
       const auto path = joinPath(folder, number == 0 ? name : numberedName(name, number));
+      if (used.contains(path)) {
+        continue;
+      }
+      ++result.candidate_probes;
       struct stat metadata{};
       const bool exists = ::lstat(path.constData(), &metadata) == 0;
       if (!exists && errno != ENOENT) {
         return {.paths = {}, .error = "Cannot inspect the destination.", .overwrite = false};
       }
-      if (!exists && !used.contains(path)) {
+      if (!exists) {
         used.insert(path);
         result.paths.append(path);
         break;
       }
-      ++number;
     }
   }
   return result;

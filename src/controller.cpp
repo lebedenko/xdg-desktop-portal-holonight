@@ -101,25 +101,30 @@ Controller::Controller(Options options, HolonightFileBrowser::ImageRuntimeOption
     }
     refreshSearch();
     ++preview_revision_;
-    syncPreview();
+    directory_dirty_ = true;
+    scheduleReconciliation();
     emit changed();
   });
-  connect(reader_, &QAbstractItemModel::rowsInserted, this, [this] { refreshSearch(); });
-  connect(reader_, &QAbstractItemModel::modelReset, this, [this] { refreshSearch(); });
-  connect(&filter_, &QAbstractItemModel::modelReset, this, [this] { reconcileCursor(); });
-  // Let the view finish structural notifications before cursor changes can create delegates.
-  const auto reconcileRows = [this] {
-    if (!stopped_) {
-      reconcileCursor();
-    }
+  const auto directoryChanged = [this] {
+    directory_dirty_ = true;
+    scheduleReconciliation();
+    refreshSearch();
   };
-  connect(&filter_, &QAbstractItemModel::rowsRemoved, this, reconcileRows, Qt::QueuedConnection);
-  connect(&filter_, &QAbstractItemModel::rowsInserted, this, reconcileRows, Qt::QueuedConnection);
+  connect(reader_, &QAbstractItemModel::rowsInserted, this, directoryChanged);
+  connect(reader_, &QAbstractItemModel::rowsRemoved, this, directoryChanged);
+  connect(reader_, &QAbstractItemModel::modelReset, this, directoryChanged);
+  connect(reader_, &QAbstractItemModel::dataChanged, this, directoryChanged);
+  // Let the view finish structural notifications before cursor changes can create delegates.
+  reconciliation_.setSingleShot(true);
+  connect(&reconciliation_, &QTimer::timeout, this, &Controller::reconcileRows);
+  connect(&filter_, &QAbstractItemModel::modelReset, this, &Controller::scheduleReconciliation);
+  connect(&filter_, &QAbstractItemModel::rowsRemoved, this, &Controller::scheduleReconciliation);
+  connect(&filter_, &QAbstractItemModel::rowsInserted, this, &Controller::scheduleReconciliation);
+  connect(&filter_, &QAbstractItemModel::layoutChanged, this, &Controller::scheduleReconciliation);
   connect(&filter_, &QAbstractItemModel::dataChanged, this, [this] {
     ++preview_revision_;
-    syncPreview();
+    scheduleReconciliation();
   });
-  connect(&filter_, &QAbstractItemModel::layoutChanged, this, &Controller::reconcileCursor);
   if (!options_.filters.isEmpty()) {
     int index = static_cast<int>(options_.filters.indexOf(options_.current_filter));
     setFilterIndex(index < 0 ? 0 : index);
@@ -141,11 +146,6 @@ Controller::Controller(Options options, HolonightFileBrowser::ImageRuntimeOption
     emit selectionChanged();
     emit changed();
   });
-  connect(reader_, &HolonightFileBrowser::DirectoryReader::changed, this, &Controller::syncSelection);
-  connect(&filter_, &QAbstractItemModel::modelReset, this, &Controller::syncSelection);
-  connect(&filter_, &QAbstractItemModel::rowsInserted, this, &Controller::syncSelection);
-  connect(&filter_, &QAbstractItemModel::rowsRemoved, this, &Controller::syncSelection);
-  connect(&filter_, &QAbstractItemModel::layoutChanged, this, &Controller::syncSelection);
   initializeLocation();
 }
 // Qt parents own watchers, including when the controller is cancelled before completion.
@@ -214,6 +214,7 @@ void Controller::stop() {
     return;
   }
   stopped_ = true;
+  reconciliation_.stop();
   if (search_cancel_) {
     search_cancel_->store(true);
   }
@@ -279,11 +280,36 @@ void Controller::setFilename(const QString& value) {
   emit filenameChanged();
   emit changed();
 }
-void Controller::reconcileCursor() {
-  QVector<QByteArray> ids;
+void Controller::scheduleReconciliation() {
+  if (!stopped_ && !reconciliation_.isActive()) {
+    reconciliation_.start(0);
+  }
+}
+void Controller::flushReconciliation() {
+  if (reconciliation_.isActive()) {
+    reconciliation_.stop();
+    reconcileRows();
+  }
+}
+void Controller::reconcileRows() {
+  QList<QByteArray> ids;
+  QList<QByteArray> ineligible;
   ids.reserve(filter_.rowCount());
   for (int row = 0; row < filter_.rowCount(); ++row) {
     ids.append(rowPath(row));
+    if (!selectable(row)) {
+      ineligible.append(ids.back());
+    }
+  }
+  selection_.setVisibleEntries(ids, ineligible);
+  if (directory_dirty_ && !reader_->scanning() && reader_->directoryError().isEmpty() && !navigating_) {
+    directory_dirty_ = false;
+    QList<QByteArray> available;
+    available.reserve(reader_->rowCount());
+    for (int row = 0; row < reader_->rowCount(); ++row) {
+      available.append(reader_->index(row, 0).data(DirectoryRoles::NativePathRole).toByteArray());
+    }
+    selection_.reconcile(available, true);
   }
   cursor_.reconcile(std::move(ids));
   selection_.restoreCursor(rowPath(cursor()));
@@ -291,6 +317,7 @@ void Controller::reconcileCursor() {
   emit cursorChanged();
 }
 void Controller::setCursor(int value) {
+  flushReconciliation();
   cursor_.setIndex(value);
   selection_.restoreCursor(rowPath(cursor()));
   syncPreview();
@@ -335,6 +362,8 @@ void Controller::navigateTo(const QByteArray& path, bool recordHistory) {
     history_index_ = static_cast<int>(history_.size()) - 1;
   }
   navigating_ = true;
+  reconciliation_.stop();
+  directory_dirty_ = false;
   preview_->clear();
   invalidateValidation();
   initializing_ = false;
@@ -382,7 +411,10 @@ void Controller::syncPreview() {
       preview_revision_, index.data(DirectoryRoles::NameRole).toString(), path);
 }
 void Controller::parentFolder() { navigateNative(parentPath(folder_)); }
-void Controller::move(int delta) { select(std::clamp(cursor() + delta, 0, std::max(0, filter_.rowCount() - 1))); }
+void Controller::move(int delta) {
+  flushReconciliation();
+  select(std::clamp(cursor() + delta, 0, std::max(0, filter_.rowCount() - 1)));
+}
 QByteArray Controller::rowPath(int row) const {
   return filter_.index(row, 0).data(DirectoryRoles::NativePathRole).toByteArray();
 }
@@ -391,23 +423,8 @@ bool Controller::selectable(int row) const {
   return index.isValid() && !index.data(DirectoryRoles::StatFailedRole).toBool() &&
          (options_.directory == index.data(DirectoryRoles::IsDirRole).toBool());
 }
-void Controller::syncSelection() {
-  QList<QByteArray> visible;
-  QList<QByteArray> ineligible;
-  for (int row = 0; row < filter_.rowCount(); ++row) {
-    visible.append(rowPath(row));
-    if (!selectable(row)) {
-      ineligible.append(rowPath(row));
-    }
-  }
-  selection_.setVisibleEntries(visible, ineligible);
-  QList<QByteArray> available;
-  for (int row = 0; row < reader_->rowCount(); ++row) {
-    available.append(reader_->index(row, 0).data(DirectoryRoles::NativePathRole).toByteArray());
-  }
-  selection_.reconcile(available, !reader_->scanning() && reader_->directoryError().isEmpty() && !navigating_);
-}
 void Controller::select(int row) {
+  flushReconciliation();
   if (row < 0 || row >= filter_.rowCount()) {
     return;
   }
@@ -422,6 +439,7 @@ void Controller::select(int row) {
   }
 }
 void Controller::pointerSelect(int row, int modifiers) {
+  flushReconciliation();
   if (row < 0 || row >= filter_.rowCount()) {
     return;
   }
@@ -436,6 +454,7 @@ void Controller::pointerSelect(int row, int modifiers) {
                      multiple() && ((modifiers & Qt::ShiftModifier) != 0));
 }
 bool Controller::selectionKey(int key, int modifiers, bool repeat) {
+  flushReconciliation();
   if (key == Qt::Key_Escape &&
       (selection_.selectedCount() > 0 || selection_.mode() != HolonightFileBrowser::SelectionSession::Mode::Normal)) {
     selection_.clear();
@@ -469,6 +488,7 @@ bool Controller::selectionKey(int key, int modifiers, bool repeat) {
   return false;
 }
 void Controller::activate(int row) {
+  flushReconciliation();
   if (row < 0 || row >= filter_.rowCount()) {
     return;
   }
@@ -486,6 +506,7 @@ void Controller::activate(int row) {
   }
 }
 void Controller::toggle(int row) {
+  flushReconciliation();
   if (!selectable(row)) {
     return;
   }
@@ -541,13 +562,14 @@ void Controller::refreshSearch() {
     filter_.matches = result.matches;
     filter_.mime_names = result.mime_names;
     filter_.refresh();
-    reconcileCursor();
+    scheduleReconciliation();
   });
   watcher->setFuture(QtConcurrent::run([records = std::move(records), query = query_, token, mimeNeeded] {
     return searchFolder(records, query, token, mimeNeeded);
   }));
 }
 void Controller::accept() {
+  flushReconciliation();
   if (!busy() && options_.operation == Operation::Open && !options_.directory && selection_.selected().isEmpty() &&
       cursorIsDirectory()) {
     activate(cursor());
