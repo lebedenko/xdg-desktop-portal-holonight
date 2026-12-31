@@ -76,6 +76,11 @@ A file manager using the OpenURI portal with `ask=true` can then show HoloNight�
 Open With dialog. The portal broker supplies the applications and launches the
 choice. File managers with a built-in chooser control their own Open With action.
 
+The info panel shows an image preview when available. Otherwise, it fits the
+file’s themed icon into the preview area, using the supplied MIME type first
+and then the filename. If the theme has no matching icon, the panel uses the
+bundled generic file glyph in the theme’s secondary text color.
+
 Use Ctrl+F to search, Down to enter the list, arrows to move the keyboard cursor,
 Space to select and Enter to open. Double-click opens a row. Escape cancels.
 The checkbox starts unchecked. Checking **Always use this application** writes

@@ -13,6 +13,7 @@
 #include <QUrl>
 #include <QtConcurrent>
 
+#include <HolonightFileBrowser/icon_name_resolver.h>
 #include <memory>
 #include <sys/stat.h>
 
@@ -45,6 +46,19 @@ QString iconName(GAppInfo* app) {
   }
   return {};
 }
+QString fileIcon(const QMimeType& type, const QString& name) {
+  QStringList candidates;
+  if (type.isValid() && !type.isDefault()) {
+    candidates << type.iconName() << type.genericIconName();
+  }
+  candidates += IconNameResolver::candidateIconNames(S_IFREG, name);
+  const auto generic = IconNameResolver::genericFallbackName(false);
+  candidates.removeAll(generic);
+  candidates.removeAll(QString{});
+  candidates.removeDuplicates();
+  candidates.append(generic);
+  return candidates.join(IconNameResolver::kChainSeparator);
+}
 struct FileInfo {
   QByteArray path;
   struct stat metadata{};
@@ -65,18 +79,21 @@ AppChooser::AppChooser(const QStringList& choices, const QVariantMap& options,
   details_["type"] = mime;
   const auto uri = options.value("uri").toString();
   const auto filename = options.value("filename").toString();
-  details_["name"] = filename.isEmpty() ? QUrl(uri).fileName() : filename;
+  const auto name = filename.isEmpty() ? QUrl(uri).fileName() : filename;
+  details_["name"] = name;
   if (details_["name"].toString().isEmpty()) {
     details_["name"] = uri;
   }
   static const QRegularExpression validMime("^[a-zA-Z0-9][a-zA-Z0-9!#$&^_.+-]*/[a-zA-Z0-9][a-zA-Z0-9!#$&^_.+-]*$");
+  QMimeType type;
   if (validMime.match(mime).hasMatch() && !mime.startsWith("x-scheme-handler/") && !mime.startsWith("inode/")) {
-    const auto type = QMimeDatabase().mimeTypeForName(mime);
+    type = QMimeDatabase().mimeTypeForName(mime);
     if (type.isValid()) {
       content_type_ = type.name();
       details_["description"] = type.comment();
     }
   }
+  details_["iconName"] = fileIcon(type, name);
   resolve(choices, true);
   loadFile(uri);
 }
@@ -113,6 +130,8 @@ void AppChooser::loadFile(const QString& uri) {
     const auto name = QString::fromUtf8(info.path.mid(separator + 1));
     const auto modified = QDateTime::fromSecsSinceEpoch(info.metadata.st_mtime);
     details_["name"] = name;
+    const auto icon = fileIcon(QMimeDatabase().mimeTypeForName(content_type_), name);
+    details_["iconName"] = icon;
     const auto folder = parentPath(info.path);
     const auto home = QFile::encodeName(QDir::homePath());
     const bool inHome = folder == home || folder.startsWith(home + '/');
@@ -120,7 +139,7 @@ void AppChooser::loadFile(const QString& uri) {
     details_["size"] = QLocale().formattedDataSize(info.metadata.st_size);
     details_["modified"] = QLocale().toString(modified, QLocale::ShortFormat);
     preview_->setTarget(QString::fromUtf8(info.path), false, info.metadata.st_size, modified, info.metadata.st_mode,
-                        false, {}, "text-x-generic", 1, name, info.path);
+                        false, {}, icon, 1, name, info.path);
     emit detailsChanged();
   });
   watcher->setFuture(QtConcurrent::run(fileInfo, path));

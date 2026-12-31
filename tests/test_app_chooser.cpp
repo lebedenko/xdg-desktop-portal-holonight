@@ -8,8 +8,10 @@
 #include <QFile>
 #include <QIcon>
 #include <QQuickItem>
+#include <QQuickItemGrabResult>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -18,6 +20,16 @@
 #include <unistd.h>
 
 using namespace Portal;
+
+// Exercise the transition even when the isolated decoder is unavailable in CI.
+struct PreviewServiceTestAccess {
+  static void publishImage(PreviewService& preview) {
+    preview.display_image_ = QImage(12, 8, QImage::Format_RGB32);
+    preview.display_image_.fill(Qt::blue);
+    emit preview.changed();
+  }
+};
+
 namespace {
 constexpr auto Broker = "org.freedesktop.portal.Desktop";
 constexpr auto Interface = "org.freedesktop.impl.portal.AppChooser";
@@ -96,6 +108,16 @@ class AppChooserTests : public QObject {
                  "[Icon Theme]\nName=HoloNight\nDirectories=apps\n[apps]\nSize=24\nType=Fixed\n");
     QVERIFY(icon.save(theme + "/apps/holonight-shell.png"));
     QVERIFY(icon.save(theme + "/apps/window-close.png"));
+    QVERIFY(icon.save(theme + "/apps/application-x-generic.png"));
+    writeFixture(theme + "/apps/text-plain.svg",
+                 "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
+                 "<style id='current-color-scheme'>.ColorScheme-Text{color:#111111}</style>"
+                 "<rect class='ColorScheme-Text' fill='currentColor' width='24' height='24'/>"
+                 "</svg>");
+    QImage rectangle(24, 12, QImage::Format_RGB32);
+    rectangle.fill(Qt::red);
+    QVERIFY(rectangle.save(theme + "/apps/text-markdown.png"));
+    QVERIFY(rectangle.save(theme + "/apps/image-png.png"));
     QIcon::setThemeSearchPaths({system + "/icons"});
     QIcon::setThemeName("HoloNight");
     writeFixture(apps + "editor.desktop",
@@ -220,6 +242,127 @@ class AppChooserTests : public QObject {
     QVERIFY(!last.canPersist());
   }
 
+  void fileIcons_data() {
+    QTest::addColumn<QVariantMap>("options");
+    QTest::addColumn<QString>("first");
+    QTest::addColumn<QColor>("color");
+    QTest::newRow("markdown") << QVariantMap{{"filename", "readme.md"}} << QString("text-markdown") << QColor(Qt::red);
+    QTest::newRow("mime-only") << QVariantMap{{"content_type", "text/markdown"}} << QString("text-markdown")
+                               << QColor(Qt::red);
+    QTest::newRow("remote") << QVariantMap{{"uri", "https://example.org/readme.md"}} << QString("text-markdown")
+                            << QColor(Qt::red);
+    QTest::newRow("unknown") << QVariantMap{{"filename", "file.unknown"}} << QString("application-x-generic")
+                             << QColor(Qt::blue);
+    QTest::newRow("mime-first") << QVariantMap{{"filename", "readme.md"}, {"content_type", "image/png"}}
+                                << QString("image-png") << QColor(Qt::red);
+    const auto broken = config + "/broken.png";
+    writeFixture(broken, QByteArray::fromHex("89504e470d0a1a0a"));
+    QTest::newRow("broken") << QVariantMap{{"uri", QUrl::fromLocalFile(broken).toString()}} << QString("image-png")
+                            << QColor(Qt::red);
+  }
+
+  void fileIcons() {
+    QFETCH(QVariantMap, options);
+    QFETCH(QString, first);
+    QFETCH(QColor, color);
+    AppChooser chooser(offered, options, HolonightFileBrowser::defaultImageRuntimeOptions());
+    const auto chain = chooser.details().value("iconName").toString().split('/');
+    QCOMPARE(chain.first(), first);
+    QCOMPARE(chain.last(), "application-x-generic");
+    QCOMPARE(chain.count("application-x-generic"), 1);
+    if (options.contains("filename") && options.contains("content_type")) {
+      QVERIFY(chain.contains("text-markdown"));
+    }
+    QWindow* window = nullptr;
+    QmlPresenter presenter([&](QWindow* created, const QString& parent) {
+      window = created;
+      return new WaylandParent(created, parent, created);
+    });
+    QVERIFY(presenter.show(&chooser, {}));
+    auto* icon = window->findChild<QQuickItem*>("appFileIcon");
+    auto* fallback = window->findChild<QQuickItem*>("appFallbackIcon");
+    auto* preview = window->findChild<QQuickItem*>("appPreviewImage");
+    QVERIFY(icon && fallback && preview);
+    if (options.value("uri").toString().startsWith("file:")) {
+      QTRY_VERIFY(chooser.preview()->hasEntry());
+      QTRY_VERIFY(!chooser.preview()->busy());
+      QVERIFY(chooser.preview()->previewErrorKind() != PreviewService::PreviewErrorKind::None);
+      QCOMPARE(chooser.preview()->iconName(), chain.join('/'));
+    }
+    for (const auto width : {1040, 360}) {
+      window->resize(width, 740);
+      QTRY_VERIFY(icon->isVisible());
+      const auto* area = icon->parentItem();
+      QTRY_VERIFY(width > 740 ? area->height() > 120 : area->height() == 120);
+      QVERIFY(!fallback->isVisible());
+      QVERIFY(!preview->isVisible());
+      const int extent = qFloor(qMin(area->width(), area->height()));
+      QTRY_COMPARE(icon->size(), QSizeF(extent, extent));
+      const auto centerInArea = icon->position() + QPointF(extent / 2.0, extent / 2.0);
+      QVERIFY(QLineF(centerInArea, QPointF(area->width() / 2, area->height() / 2)).length() <= 1);
+      QCOMPARE(icon->property("sourceSize").toSize(), QSize(extent, extent));
+      const auto grab = icon->grabToImage();
+      QVERIFY(grab);
+      QTRY_VERIFY(!grab->image().isNull());
+      const auto image = grab->image();
+      const auto center = image.rect().center();
+      QCOMPARE(image.pixelColor(center), color);
+      const int halfWidth = image.width() / 2;
+      const int halfHeight = color == Qt::red ? halfWidth / 2 : halfWidth;
+      for (const auto sign : {-1, 1}) {
+        QCOMPARE(image.pixelColor(center + QPoint(sign * (halfWidth - 2), sign * (halfHeight - 2))), color);
+        if (halfHeight + 2 < image.height() / 2) {
+          QVERIFY(image.pixelColor(center + QPoint(0, sign * (halfHeight + 2))) != color);
+        }
+      }
+    }
+    PreviewServiceTestAccess::publishImage(*chooser.preview());
+    QTRY_VERIFY(preview->isVisible());
+    QVERIFY(!icon->isVisible());
+    QVERIFY(!fallback->isVisible());
+    presenter.close(&chooser);
+  }
+
+  void missingFileIcon() {
+    const auto paths = QIcon::themeSearchPaths();
+    const auto restore = qScopeGuard([&] { QIcon::setThemeSearchPaths(paths); });
+    QIcon::setThemeSearchPaths({config});
+    AppChooser chooser(offered, {}, {});
+    QWindow* window = nullptr;
+    QmlPresenter presenter([&](QWindow* created, const QString& parent) {
+      window = created;
+      return new WaylandParent(created, parent, created);
+    });
+    QVERIFY(presenter.show(&chooser, {}));
+    auto* icon = window->findChild<QQuickItem*>("appFileIcon");
+    auto* fallback = window->findChild<QQuickItem*>("appFallbackIcon");
+    QVERIFY(icon && fallback);
+    QTRY_VERIFY(fallback->isVisible());
+    QVERIFY(!icon->isVisible());
+    const auto dark = fallback->property("normalColor").value<QColor>();
+    for (const auto width : {1040, 360}) {
+      window->resize(width, 740);
+      QTRY_VERIFY(width > 740 ? icon->height() > 120 : icon->height() == 120);
+      const int extent = qFloor(qMin(icon->width(), icon->height()));
+      QTRY_COMPARE(fallback->size(), QSizeF(extent, extent));
+      QCOMPARE(fallback->position(), icon->position());
+      const auto grab = fallback->grabToImage();
+      QVERIFY(grab);
+      QTRY_VERIFY(!grab->image().isNull());
+      const auto image = grab->image();
+      QCOMPARE(image.pixelColor(image.width() / 2, image.height() / 8),
+               fallback->property("normalColor").value<QColor>());
+      if (width == 1040) {
+        writeFixture(config + "/holonight/appearance.toml",
+                     QByteArray(appearance_).replace("holonight-dark", "holonight-light"));
+        QTRY_VERIFY(fallback->property("normalColor").value<QColor>() != dark);
+      }
+    }
+    writeFixture(config + "/holonight/appearance.toml", appearance_);
+    QTRY_COMPARE(fallback->property("normalColor").value<QColor>(), dark);
+    presenter.close(&chooser);
+  }
+
   void preview() {
     for (const auto& uri :
          {"", "https://example.org/image.png", "file://server/image.png", "file:///no/such/file", "file:///tmp"}) {
@@ -244,6 +387,7 @@ class AppChooserTests : public QObject {
                        HolonightFileBrowser::defaultImageRuntimeOptions());
     chooser.preview()->setRequestedSize(PreviewService::PreviewConsumer::Pane, QSize(160, 160));
     QTRY_VERIFY(chooser.preview()->hasEntry());
+    QVERIFY(chooser.preview()->iconName().startsWith("image-png/"));
     QTRY_VERIFY(!chooser.preview()->busy());
     if (chooser.preview()->hasImage()) {
       QCOMPARE(chooser.preview()->sourcePixelSize(), QSize(12, 8));
@@ -306,8 +450,21 @@ class AppChooserTests : public QObject {
     QVERIFY(!always->property("checked").toBool());
     QVERIFY(always->isEnabled());
     const auto color = window->property("color");
+    auto* fileIcon = window->findChild<QQuickItem*>("appFileIcon");
+    QVERIFY(fileIcon);
+    QTRY_VERIFY(fileIcon->isVisible());
+    const auto darkIcon = fileIcon->grabToImage();
+    QVERIFY(darkIcon);
+    QTRY_VERIFY(!darkIcon->image().isNull());
+    const auto darkText = darkIcon->image().pixelColor(10, 10);
+    QVERIFY(darkText != QColor("#111111"));
     writeFixture(config + "/holonight/appearance.toml", appearance_.replace("holonight-dark", "holonight-light"));
     QTRY_VERIFY_WITH_TIMEOUT(window->property("color") != color, 2000);
+    QTRY_VERIFY(fileIcon->isVisible());
+    const auto lightIcon = fileIcon->grabToImage();
+    QVERIFY(lightIcon);
+    QTRY_VERIFY(!lightIcon->image().isNull());
+    QVERIFY(lightIcon->image().pixelColor(10, 10) != darkText);
     QCOMPARE(chooser.selected(), "editor");
     window->resize(360, 320);
     QTRY_VERIFY(body->property("contentHeight").toReal() > body->height());

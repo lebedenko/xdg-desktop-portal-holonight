@@ -208,6 +208,7 @@ HnApplicationWindow {
                         spacing: root.gap
                         Item {
                             id: artwork
+                            readonly property int iconSize: Math.floor(Math.min(width, height))
                             Layout.fillWidth: true
                             Layout.preferredHeight: root.narrow ? 120 : width * 0.78
                             function requestSize(): void {
@@ -216,17 +217,30 @@ HnApplicationWindow {
                             onWidthChanged: requestSize()
                             onHeightChanged: requestSize()
                             PreviewImageItem {
+                                objectName: "appPreviewImage"
                                 anchors.fill: parent
                                 visible: root.controller.preview.hasImage
                                 image: root.controller.preview.image
                                 radius: HnAppearance.roundedRadius(HnSurfaceRole.Card, width, height, HnAppearance.revision)
                             }
-                            HnIcon {
+                            Image {
+                                id: fileIcon
+                                objectName: "appFileIcon"
                                 anchors.centerIn: parent
-                                size: 64
-                                rendering: HnIcon.Original
-                                visible: !root.controller.preview.hasImage
-                                source: root.fallbackIcon
+                                width: artwork.iconSize
+                                height: width
+                                visible: !root.controller.preview.hasImage && status === Image.Ready
+                                fillMode: Image.PreserveAspectFit
+                                sourceSize: Qt.size(artwork.iconSize, artwork.iconSize)
+                                source: root.controller.preview.hasImage || artwork.iconSize <= 0 ? "" : "image://icon/" + root.controller.details.iconName + "?revision=" + HnAppearance.revision + "&logicalSize=" + artwork.iconSize
+                            }
+                            HnIcon {
+                                objectName: "appFallbackIcon"
+                                anchors.centerIn: parent
+                                size: artwork.iconSize
+                                visible: !root.controller.preview.hasImage && fileIcon.status === Image.Error
+                                source: visible ? root.fallbackIcon : ""
+                                normalColor: HoloniightPalette.textSecondary
                             }
                         }
                         Controls.Label {
