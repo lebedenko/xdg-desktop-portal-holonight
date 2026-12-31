@@ -11,6 +11,8 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <holonight/palette.h>
+
 using namespace Portal;
 namespace {
 constexpr auto AppearanceNs = "org.freedesktop.appearance";
@@ -104,9 +106,10 @@ class SettingsTests : public QObject {
     const auto accent_value = appearance.value("accent-color");
     QCOMPARE(accent_value.metaType(), QMetaType::fromType<SettingsPortalAccentColor>());
     const auto accent = accent_value.value<SettingsPortalAccentColor>();
-    QVERIFY(qAbs(accent.red - (0x9a / 255.0)) <= 0.001);
-    QVERIFY(qAbs(accent.green - (0x8c / 255.0)) <= 0.001);
-    QVERIFY(qAbs(accent.blue - (0xff / 255.0)) <= 0.001);
+    const auto violet = Holonight::tokensForScheme(Holonight::ThemeSchemeKind::HoloNightDark).accentViolet;
+    QCOMPARE(accent.red, static_cast<double>(violet.redF()));
+    QCOMPARE(accent.green, static_cast<double>(violet.greenF()));
+    QCOMPARE(accent.blue, static_cast<double>(violet.blueF()));
   }
 
   void DefaultAccentUsesSchemeNativeColor() {
