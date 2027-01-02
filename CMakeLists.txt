@@ -68,6 +68,7 @@ qt_add_qml_module(portal-core URI HolonightPortal.Private VERSION 1.0 NO_PLUGIN
   SOURCES src/app_chooser.cpp src/app_chooser.h src/wire.cpp src/filesystem.cpp src/controller.cpp src/controller.h src/backend.cpp src/settings.cpp src/settings.h)
 target_sources(portal-core PRIVATE src/application_list_model.cpp src/application_list_model.h
   src/search_coordinator.cpp src/search_coordinator.h
+  src/choice_model.cpp src/choice_model.h
   src/validation_coordinator.cpp src/validation_coordinator.h)
 target_include_directories(portal-core PUBLIC src)
 target_link_libraries(portal-core PRIVATE PkgConfig::Gio PUBLIC HolonightQt::Appearance HolonightQt::ThemeCatalog Qt6::DBus Qt6::Concurrent HolonightFileBrowser::Preview HolonightFileBrowser::Search HolonightSearch::Search)

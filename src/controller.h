@@ -1,4 +1,5 @@
 #pragma once
+#include "choice_model.h"
 #include "filesystem.h"
 #include "search_coordinator.h"
 #include "validation_coordinator.h"
@@ -33,15 +34,18 @@ class EntryFilter : public QSortFilterProxyModel {
   bool updateSelection(const QList<QByteArray>& paths);
   void prepare(const Filter& filter);
   [[nodiscard]] bool needsMime() const { return !mime_types_.isEmpty() || !mime_prefixes_.isEmpty(); }
-  bool searching = false;
-  QSet<QByteArray> matches;
-  QHash<QByteArray, QString> mime_names;
+
+ private:
+  friend class SearchCoordinator;
+  friend class ::PortalTests;
+  bool searching_ = false;
+  QSet<QByteArray> matches_;
+  QHash<QByteArray, QString> mime_names_;
   void refresh() {
     beginFilterChange();
     endFilterChange(Direction::Rows);
   }
 
- private:
   QList<QByteArray> globs_;
   QStringList mime_types_;
   QStringList mime_prefixes_;
@@ -62,9 +66,9 @@ class Controller : public QObject {
   Q_PROPERTY(QString query READ query NOTIFY queryChanged)
   Q_PROPERTY(QString location READ location NOTIFY locationChanged)
   Q_PROPERTY(QString filename READ filename WRITE setFilename NOTIFY filenameChanged)
-  Q_PROPERTY(QString explanation READ explanation NOTIFY changed)
-  Q_PROPERTY(bool busy READ busy NOTIFY changed)
-  Q_PROPERTY(bool overwritePending READ overwritePending NOTIFY changed)
+  Q_PROPERTY(QString explanation READ explanation NOTIFY explanationChanged)
+  Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+  Q_PROPERTY(bool overwritePending READ overwritePending NOTIFY overwritePendingChanged)
   Q_PROPERTY(bool canGoBack READ canGoBack NOTIFY locationChanged)
   Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY locationChanged)
   Q_PROPERTY(bool multiple READ multiple CONSTANT)
@@ -78,8 +82,9 @@ class Controller : public QObject {
   Q_PROPERTY(HolonightFileBrowser::SelectionSession* selection READ selection CONSTANT)
   Q_PROPERTY(QVariantList places READ places CONSTANT)
   Q_PROPERTY(QStringList filterNames READ filterNames CONSTANT)
-  Q_PROPERTY(int filterIndex READ filterIndex WRITE setFilterIndex NOTIFY changed)
-  Q_PROPERTY(QVariantList choices READ choices NOTIFY choicesChanged)
+  Q_PROPERTY(int filterIndex READ filterIndex WRITE setFilterIndex NOTIFY filterIndexChanged)
+  Q_PROPERTY(QAbstractItemModel* choices READ choices CONSTANT)
+  Q_PROPERTY(bool hasChoices READ hasChoices CONSTANT)
  public:
   explicit Controller(Options options, QObject* parent = nullptr);
   Controller(Options options, HolonightFileBrowser::ImageRuntimeOptions runtime, QObject* parent = nullptr);
@@ -118,7 +123,8 @@ class Controller : public QObject {
   [[nodiscard]] QVariantList places() const { return places_; }
   [[nodiscard]] QStringList filterNames() const;
   [[nodiscard]] int filterIndex() const { return filter_index_; }
-  [[nodiscard]] QVariantList choices() const;
+  QAbstractItemModel* choices() { return &choices_; }
+  [[nodiscard]] bool hasChoices() const { return choices_.rowCount() > 0; }
   void setFilename(const QString& value);
   void setCursor(int value);
   void setFilterIndex(int value);
@@ -144,12 +150,14 @@ class Controller : public QObject {
   Q_INVOKABLE void cancel();
   void stop();
  signals:
-  void changed();
+  void busyChanged();
+  void explanationChanged();
+  void overwritePendingChanged();
+  void filterIndexChanged();
   void queryChanged();
   void locationChanged();
   void filenameChanged();
   void cursorChanged();
-  void choicesChanged();
   void hiddenVisibleChanged();
   void completed(uint response, const QVariantMap& results);
 
@@ -166,6 +174,11 @@ class Controller : public QObject {
   PreviewService* preview_;
   HolonightFileBrowser::BreadcrumbAdapter breadcrumbs_;
   Options options_;
+  ChoiceModel choices_;
+  void notifyState();
+  bool reported_busy_ = true;
+  bool reported_overwrite_ = false;
+  QString reported_explanation_;
   HolonightFileBrowser::DirectoryReader* reader_;
   DirectoryProxyModel sorted_;
   EntryFilter filter_;

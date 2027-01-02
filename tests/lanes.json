@@ -19,6 +19,7 @@
     "initialWorkCannotReplaceUserNavigation",
     "invalidImportedParent",
     "invalidInitialAndRemovedEntry",
+    "isolatedNotifications",
     "largeSelectionMembership",
     "latestSearchWins",
     "mimeCacheUsesNativePaths",

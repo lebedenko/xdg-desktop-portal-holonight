@@ -344,15 +344,19 @@ class PortalTests : public QObject {
     QTRY_VERIFY(!bus.interface()->isServiceRegistered(BusName).value());
   }
   void wireTypes() {
-    const Filters filters{{"Text", {{0, "*.txt"}, {1, "text/*"}}}};
-    const Choices choices{{"mode", "Mode", {{"a", "First"}}, "a"}};
+    const Filters filters{
+        {.name = "Text", .patterns = {{.kind = 0, .value = "*.txt"}, {.kind = 1, .value = "text/*"}}},
+    };
+    const Choices choices{{.id = "mode", .label = "Mode", .values = {{.id = "a", .label = "First"}}, .selected = "a"}};
     const auto decoded = decodeOptions(Operation::Open, {}, {},
-                                       {{"modal", "false"},
-                                        {"multiple", 1},
-                                        {"unknown", 17},
-                                        {"accept_label", 42},
-                                        {"filters", QVariant::fromValue(filters)},
-                                        {"choices", QVariant::fromValue(choices)}});
+                                       {
+                                           {"modal", "false"},
+                                           {"multiple", 1},
+                                           {"unknown", 17},
+                                           {"accept_label", 42},
+                                           {"filters", QVariant::fromValue(filters)},
+                                           {"choices", QVariant::fromValue(choices)},
+                                       });
     QVERIFY(!decoded.modal);
     QVERIFY(decoded.multiple);
     QCOMPARE(decoded.accept_label, "42");
@@ -627,7 +631,11 @@ class PortalTests : public QObject {
     QSignalSpy done(&controller, &Controller::completed);
     QTRY_VERIFY(!controller.busy());
     controller.select(findRow(controller, "first"));
+    QSignalSpy changes(controller.entries(), &QAbstractItemModel::dataChanged);
     controller.move(1);
+    QCOMPARE(changes.size(), 1);
+    controller.select(controller.cursor());
+    QCOMPARE(changes.size(), 1);
     controller.accept();
     QTRY_COMPARE(done.size(), 1);
     QCOMPARE(done.front()[1].toMap().value("uris").toStringList(), QStringList{localUri(joinPath(folder, "second"))});
@@ -889,23 +897,26 @@ class PortalTests : public QObject {
     writeFile(folder + "/beta");
     writeFile(folder + "/gamma.txt");
     auto options = folderOptions(folder);
-    options.filters = {{"All", {}}, {"Mixed", {{0, "*.txt"}, {1, "image/*"}}}};
+    options.filters = {
+        {.name = "All", .patterns = {}},
+        {.name = "Mixed", .patterns = {{.kind = 0, .value = "*.txt"}, {.kind = 1, .value = "image/*"}}},
+    };
     Controller controller(options);
     QTRY_VERIFY(!controller.busy());
     const auto reads = std::make_shared<std::atomic_int>(0);
     controller.search_.on_read_for_test_ = [reads] { ++*reads; };
     controller.search("alpha");
     controller.setFilterIndex(1);
-    QTRY_VERIFY(controller.filter_.mime_names.contains(folder + "/alpha"));
+    QTRY_VERIFY(controller.filter_.mime_names_.contains(folder + "/alpha"));
     QCOMPARE(reads->load(), 1);
     controller.search("beta");
-    QTRY_VERIFY(controller.filter_.mime_names.contains(folder + "/beta"));
+    QTRY_VERIFY(controller.filter_.mime_names_.contains(folder + "/beta"));
     QCOMPARE(reads->load(), 2);
     controller.search("alpha");
-    QTRY_VERIFY(controller.filter_.matches.contains(folder + "/alpha"));
+    QTRY_VERIFY(controller.filter_.matches_.contains(folder + "/alpha"));
     QCOMPARE(reads->load(), 2);
     controller.search("");
-    QTRY_COMPARE(controller.filter_.mime_names.size(), 3);
+    QTRY_COMPARE(controller.filter_.mime_names_.size(), 3);
     QCOMPARE(reads->load(), 3);
     QCOMPARE(findRow(controller, "gamma.txt"), 0);
   }
@@ -928,8 +939,8 @@ class PortalTests : public QObject {
     auto reads = std::make_shared<std::atomic_int>(0);
     controller.search_.on_read_for_test_ = [reads] { ++*reads; };
     QTRY_COMPARE(controller.entries()->rowCount(), 1);
-    QCOMPARE(controller.filter_.mime_names.size(), 2);
-    QCOMPARE(controller.filter_.mime_names.value(first), "image/png");
+    QCOMPARE(controller.filter_.mime_names_.size(), 2);
+    QCOMPARE(controller.filter_.mime_names_.value(first), "image/png");
     QCOMPARE(reads->load(), 2);
     controller.search("missing");
     QTRY_COMPARE(controller.entries()->rowCount(), 0);
@@ -942,8 +953,8 @@ class PortalTests : public QObject {
     controller.reader_->refresh();
     QTRY_VERIFY(!controller.busy());
     QTRY_COMPARE(controller.entries()->rowCount(), 0);
-    QCOMPARE(controller.filter_.mime_names.size(), 1);
-    QVERIFY(!controller.filter_.mime_names.contains(second));
+    QCOMPARE(controller.filter_.mime_names_.size(), 1);
+    QVERIFY(!controller.filter_.mime_names_.contains(second));
     QCOMPARE(reads->load(), 3);
     QVERIFY(::unlink(first.constData()) == 0);
   }
@@ -962,11 +973,11 @@ class PortalTests : public QObject {
     QVERIFY(::unlink(path.constData()) == 0);
     controller.setFilterIndex(1);
     QTRY_VERIFY(!controller.search_.timer_.isActive() && !controller.search_.active_);
-    QVERIFY(controller.filter_.mime_names.isEmpty());
+    QVERIFY(controller.filter_.mime_names_.isEmpty());
     writeFile(path);
     controller.search("picture");
-    QTRY_VERIFY(controller.filter_.mime_names.contains(path));
-    QCOMPARE(controller.filter_.mime_names.size(), 1);
+    QTRY_VERIFY(controller.filter_.mime_names_.contains(path));
+    QCOMPARE(controller.filter_.mime_names_.size(), 1);
   }
   void mimeContentAndStaleFolderWork() {
     QTemporaryDir temp;
@@ -1580,6 +1591,62 @@ class PortalTests : public QObject {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   }
 
+  void isolatedNotifications() {
+    QTemporaryDir temp;
+    auto options = folderOptions(QFile::encodeName(temp.path()));
+    options.operation = Operation::Save;
+    options.filters = {{.name = "All", .patterns = {}}, {.name = "Text", .patterns = {{.kind = 0, .value = "*.txt"}}}};
+    options.choices = {
+        {.id = "flag", .label = "Flag", .values = {}, .selected = "false"},
+        {
+            .id = "mode",
+            .label = "Mode",
+            .values = {{.id = "a", .label = "A"}, {.id = "b", .label = "B"}},
+            .selected = "a",
+        },
+    };
+    Controller controller(options);
+    QTRY_VERIFY(!controller.busy());
+    QSignalSpy busy(&controller, &Controller::busyChanged);
+    QSignalSpy messages(&controller, &Controller::explanationChanged);
+    QSignalSpy overwrite(&controller, &Controller::overwritePendingChanged);
+    QSignalSpy filters(&controller, &Controller::filterIndexChanged);
+    QSignalSpy names(&controller, &Controller::filenameChanged);
+    QSignalSpy queries(&controller, &Controller::queryChanged);
+    QSignalSpy choices(controller.choices(), &QAbstractItemModel::dataChanged);
+    controller.setChoice(1, "b");
+    controller.setChoice(1, "b");
+    controller.setChoice(1, "missing");
+    QCOMPARE(choices.size(), 1);
+    QCOMPARE(choices.first().first().toModelIndex().row(), 1);
+    QCOMPARE(choices.first().last().value<QList<int>>(), QList<int>{ChoiceModel::Selected});
+    controller.setFilterIndex(1);
+    controller.setFilterIndex(1);
+    controller.search("same");
+    controller.search("same");
+    QCOMPARE(filters.size(), 1);
+    QCOMPARE(queries.size(), 1);
+    QCOMPARE(messages.size(), 0);
+    controller.setFilename("bad/name");
+    controller.setFilename("bad/name");
+    QCOMPARE(names.size(), 1);
+    controller.accept();
+    controller.accept();
+    QCOMPARE(messages.size(), 1);
+    controller.setFilename("file.txt");
+    QCOMPARE(messages.size(), 2);
+    QCOMPARE(busy.size(), 0);
+    QCOMPARE(overwrite.size(), 0);
+    writeFile(joinPath(options.folder, "file.txt"));
+    controller.accept();
+    QTRY_VERIFY(controller.overwritePending());
+    QCOMPARE(busy.size(), 2);
+    QCOMPARE(overwrite.size(), 1);
+    controller.setFilename("new.txt");
+    QCOMPARE(overwrite.size(), 2);
+    QVERIFY(!controller.overwritePending());
+  }
+
   void additionalOptionsRemainScrollableAndPersist() {
     QTemporaryDir dir;
     auto options = folderOptions(QFile::encodeName(dir.path()));
@@ -1617,7 +1684,7 @@ class PortalTests : public QObject {
     QVERIFY(choice);
     choice->setProperty("checked", true);
     QVERIFY(QMetaObject::invokeMethod(choice, "clicked"));
-    QCOMPARE(controller.choices().first().toMap().value("selected").toString(), QString("true"));
+    QCOMPARE(controller.choices()->index(0, 0).data(ChoiceModel::Selected).toString(), QString("true"));
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_VERIFY(!popup->property("visible").toBool());
     QVERIFY(window->isVisible());
@@ -1632,9 +1699,12 @@ class PortalTests : public QObject {
     auto* last = findNamedItem(popupContent, "choice-29");
     QVERIFY(last);
     QTRY_VERIFY(last->mapToScene(QPointF()).y() < window->height());
+    const auto offset = flickable->property("contentY");
     last->setProperty("checked", true);
     QVERIFY(QMetaObject::invokeMethod(last, "clicked"));
-    QCOMPARE(controller.choices().last().toMap().value("selected").toString(), QString("true"));
+    QCOMPARE(findNamedItem(popupContent, "choice-0"), choice);
+    QCOMPARE(flickable->property("contentY"), offset);
+    QCOMPARE(controller.choices()->index(29, 0).data(ChoiceModel::Selected).toString(), QString("true"));
     auto* accept = window->findChild<QQuickItem*>("accept");
     QVERIFY(accept);
     QVERIFY(accept->mapToScene(QPointF(accept->width(), accept->height())).x() <= window->width());

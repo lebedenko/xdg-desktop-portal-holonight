@@ -76,12 +76,12 @@ void EntryFilter::prepare(const Filter& filter) {
 }
 
 bool EntryFilter::filterAcceptsRow(int row, const QModelIndex& parent) const {
-  if (!searching && unrestricted_) {
+  if (!searching_ && unrestricted_) {
     return true;
   }
   const auto index = sourceModel()->index(row, 0, parent);
   const auto native = index.data(DirectoryRoles::NativePathRole).toByteArray();
-  if (searching && !matches.contains(native)) {
+  if (searching_ && !matches_.contains(native)) {
     return false;
   }
   if (unrestricted_ || index.data(DirectoryRoles::IsDirRole).toBool()) {
@@ -98,8 +98,8 @@ bool EntryFilter::filterAcceptsRow(int row, const QModelIndex& parent) const {
   if (!needsMime()) {
     return false;
   }
-  const auto cached = mime_names.constFind(native);
-  const auto mime = cached == mime_names.cend()
+  const auto cached = mime_names_.constFind(native);
+  const auto mime = cached == mime_names_.cend()
                         ? QMimeDatabase().mimeTypeForFile(index.data(DirectoryRoles::NameRole).toString(),
                                                           QMimeDatabase::MatchExtension)
                         : QMimeDatabase().mimeTypeForName(*cached);
@@ -113,6 +113,7 @@ Controller::Controller(Options options, HolonightFileBrowser::ImageRuntimeOption
     : QObject(parent),
       preview_(new PreviewService(std::move(runtime))),
       options_(std::move(options)),
+      choices_(std::move(options_.choices)),
       reader_(new HolonightFileBrowser::DirectoryReader),
       search_(*reader_, filter_) {
   connect(preview_, &PreviewService::shutdownFinished, this, [this] { preview_retired_ = true; });
@@ -137,7 +138,7 @@ Controller::Controller(Options options, HolonightFileBrowser::ImageRuntimeOption
     ++preview_revision_;
     directory_dirty_ = true;
     scheduleReconciliation();
-    emit changed();
+    notifyState();
   });
   const auto directoryChanged = [this] {
     directory_dirty_ = true;
@@ -170,22 +171,13 @@ Controller::Controller(Options options, HolonightFileBrowser::ImageRuntimeOption
     options_.filters.append(options_.current_filter);
     setFilterIndex(0);
   }
-  for (auto& choice : options_.choices) {
-    if (choice.values.isEmpty()) {
-      if (choice.selected != "true" && choice.selected != "false") {
-        choice.selected = "false";
-      }
-    } else if (std::ranges::none_of(choice.values, [&](const Pair& item) { return item.id == choice.selected; })) {
-      choice.selected = choice.values.front().id;
-    }
-  }
   connect(&selection_, &HolonightFileBrowser::SelectionSession::changed, this, [this] {
-    if (filter_.updateSelection(selection_.selected())) {
+    if (filter_.updateSelection(selection_.selected()) && !navigating_ && !save()) {
       invalidateValidation();
-      emit changed();
+      notifyState();
     }
   });
-  connect(&validation_, &ValidationCoordinator::changed, this, &Controller::changed);
+  connect(&validation_, &ValidationCoordinator::changed, this, &Controller::notifyState);
   connect(&validation_, &ValidationCoordinator::accepted, this, &Controller::finish);
   connect(&validation_, &ValidationCoordinator::failed, this,
           [this](ValidationError error) { validation_error_ = validationMessage(error); });
@@ -204,17 +196,17 @@ void Controller::initializeLocation() {
             }
             initializing_ = false;
             if (navigation != navigation_generation_) {
-              emit changed();
+              notifyState();
               return;
             }
-            if (filename == filename_generation_) {
+            if (filename == filename_generation_ && filename_ != result.second) {
               filename_ = result.second;
               emit filenameChanged();
             }
             if (result.first.isEmpty()) {
               navigateNative(QFile::encodeName(QDir::homePath()));
               initial_notice_ = "The suggested location is unavailable; showing Home.";
-              emit changed();
+              notifyState();
             } else {
               navigateNative(result.first);
             }
@@ -276,28 +268,20 @@ QStringList Controller::filterNames() const {
   }
   return names;
 }
-QVariantList Controller::choices() const {
-  QVariantList values;
-  for (const auto& choice : options_.choices) {
-    QVariantList items;
-    for (const auto& item : choice.values) {
-      items.append(QVariantMap{{"id", item.id}, {"label", item.label}});
-    }
-    values.append(
-        QVariantMap{{"id", choice.id}, {"label", choice.label}, {"selected", choice.selected}, {"items", items}});
+void Controller::setChoice(int index, const QString& identifier) { choices_.select(index, identifier); }
+void Controller::notifyState() {
+  const auto message = explanation();
+  if (reported_explanation_ != message) {
+    reported_explanation_ = message;
+    emit explanationChanged();
   }
-  return values;
-}
-void Controller::setChoice(int index, const QString& identifier) {
-  if (index < 0 || index >= options_.choices.size()) {
-    return;
+  if (reported_busy_ != busy()) {
+    reported_busy_ = busy();
+    emit busyChanged();
   }
-  auto& choice = options_.choices[index];
-  if (choice.values.isEmpty()
-          ? (identifier == "true" || identifier == "false")
-          : std::ranges::any_of(choice.values, [&](const Pair& item) { return item.id == identifier; })) {
-    choice.selected = identifier;
-    emit choicesChanged();
+  if (reported_overwrite_ != overwritePending()) {
+    reported_overwrite_ = overwritePending();
+    emit overwritePendingChanged();
   }
 }
 void Controller::setFilename(const QString& value) {
@@ -309,7 +293,7 @@ void Controller::setFilename(const QString& value) {
   ++filename_generation_;
   filename_ = value.toUtf8();
   emit filenameChanged();
-  emit changed();
+  notifyState();
 }
 void Controller::scheduleReconciliation() {
   if (!stopped_ && !reconciliation_.isActive()) {
@@ -355,13 +339,13 @@ void Controller::setCursor(int value) {
   emit cursorChanged();
 }
 void Controller::setFilterIndex(int value) {
-  if (value < 0 || value >= options_.filters.size()) {
+  if (value == filter_index_ || value < 0 || value >= options_.filters.size()) {
     return;
   }
   filter_index_ = value;
   filter_.prepare(options_.filters[value]);
   search_.filterChanged();
-  emit changed();
+  emit filterIndexChanged();
 }
 void Controller::setHiddenVisible(bool visible) { sorted_.setHiddenVisible(visible); }
 void Controller::navigate(const QString& path) {
@@ -389,7 +373,7 @@ void Controller::navigateTo(const QByteArray& path, bool recordHistory) {
   invalidateValidation();
   if (!absolutePath(path)) {
     directory_error_ = "Enter an absolute local path.";
-    emit changed();
+    notifyState();
     return;
   }
   if (recordHistory && (history_index_ < 0 || history_.at(history_index_) != path)) {
@@ -407,14 +391,17 @@ void Controller::navigateTo(const QByteArray& path, bool recordHistory) {
   ++navigation_generation_;
   selection_.clear();
   cursor_.clear();
+  const bool hadQuery = !query_.isEmpty();
   query_.clear();
   search_.reset();
   reader_->loadNative(folder_);
   navigating_ = false;
   emit locationChanged();
-  emit queryChanged();
+  if (hadQuery) {
+    emit queryChanged();
+  }
   emit cursorChanged();
-  emit changed();
+  notifyState();
 }
 void Controller::activateBreadcrumb(int index) {
   const auto path = breadcrumbs_.nativePathAt(index);
@@ -459,9 +446,10 @@ void Controller::select(int row) {
   }
   setCursor(row);
   if (!multiple() && !save()) {
-    selection_.clear();
     if (selectable(row)) {
       selection_.pointer(row);
+    } else {
+      selection_.clear();
     }
   } else {
     selection_.move(row);
@@ -524,11 +512,16 @@ void Controller::activate(int row) {
   if (filter_.index(row, 0).data(DirectoryRoles::IsDirRole).toBool()) {
     navigateNative(rowPath(row));
   } else if (save()) {
+    const auto path = rowPath(row);
+    const auto name = path.mid(path.lastIndexOf('/') + 1);
+    if (filename_ == name) {
+      return;
+    }
     ++filename_generation_;
-    filename_ = rowPath(row).mid(rowPath(row).lastIndexOf('/') + 1);
+    filename_ = name;
     emit filenameChanged();
     invalidateValidation();
-    emit changed();
+    notifyState();
   } else if (!multiple() && selectable(row)) {
     select(row);
     accept();
@@ -546,9 +539,11 @@ void Controller::toggle(int row) {
   } else {
     selection_.pointer(row);
   }
-  emit changed();
 }
 void Controller::search(const QString& query) {
+  if (query_ == query) {
+    return;
+  }
   query_ = query;
   emit queryChanged();
   search_.queryChanged(query);
@@ -570,7 +565,7 @@ void Controller::startValidation() {
   if (save()) {
     if (!validName(filename_)) {
       validation_error_ = "Enter a filename without path separators.";
-      emit changed();
+      notifyState();
       return;
     }
     paths.append(joinPath(folder_, filename_));
@@ -597,10 +592,7 @@ void Controller::finish(const QList<QByteArray>& paths) {
     uris.append(localUri(path));
   }
   QVariantMap results{{"uris", uris}};
-  Pairs choices;
-  for (const auto& choice : options_.choices) {
-    choices.append({.id = choice.id, .label = choice.selected});
-  }
+  const auto choices = choices_.results();
   if (!choices.isEmpty()) {
     results.insert("choices", QVariant::fromValue(choices));
   }

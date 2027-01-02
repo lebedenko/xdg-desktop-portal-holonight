@@ -55,7 +55,7 @@ void classifyMissing(const QList<HolonightFileBrowser::FolderSearchEntry>& recor
     if (cancelled.load()) {
       return;
     }
-    if (entry.directory || (matches && !matches->contains(entry.path)) || names.contains(entry.path)) {
+    if (entry.directory || (matches != nullptr && !matches->contains(entry.path)) || names.contains(entry.path)) {
       continue;
     }
     const auto mime = probeMime(entry, onRead);
@@ -96,17 +96,17 @@ void SearchCoordinator::reset() {
   metadata_.clear();
   dirty_ = true;
   scanning_ = false;
-  filter_.matches.clear();
-  filter_.mime_names.clear();
-  filter_.searching = false;
+  filter_.matches_.clear();
+  filter_.mime_names_.clear();
+  filter_.searching_ = false;
   filter_.refresh();
 }
 
 void SearchCoordinator::queryChanged(const QString& query) {
   query_ = query;
   if (query_.isEmpty()) {
-    filter_.searching = false;
-    filter_.matches.clear();
+    filter_.searching_ = false;
+    filter_.matches_.clear();
     filter_.refresh();
   }
   schedule(query_.isEmpty() ? 0 : 120);
@@ -120,7 +120,7 @@ void SearchCoordinator::filterChanged() {
 void SearchCoordinator::directoryChanged() {
   if (reader_.scanning() && !scanning_) {
     // A full refresh can replace content without changing the exposed metadata.
-    filter_.mime_names.clear();
+    filter_.mime_names_.clear();
   }
   scanning_ = reader_.scanning();
   dirty_ = true;
@@ -158,7 +158,7 @@ void SearchCoordinator::snapshot() {
                         });
     }
   }
-  filter_.mime_names.removeIf([&](const auto& entry) {
+  filter_.mime_names_.removeIf([&](const auto& entry) {
     return !next.contains(entry.key()) || next.value(entry.key()) != metadata_.value(entry.key());
   });
   metadata_ = std::move(next);
@@ -171,7 +171,7 @@ void SearchCoordinator::start() {
     return;
   }
   if (query_.isEmpty() && !mimeNeeded) {
-    if (dirty_ && !filter_.mime_names.isEmpty()) {
+    if (dirty_ && !filter_.mime_names_.isEmpty()) {
       snapshot();
     }
     return;
@@ -185,7 +185,7 @@ void SearchCoordinator::start() {
   }
   active_ = std::make_shared<std::atomic_bool>(false);
   watcher_.setFuture(
-      QtConcurrent::run([records = records_, query = query_, token = active_, mimeNeeded, cached = filter_.mime_names,
+      QtConcurrent::run([records = records_, query = query_, token = active_, mimeNeeded, cached = filter_.mime_names_,
                          beforeWork = before_work_for_test_, onRead = on_read_for_test_] {
         if (beforeWork) {
           beforeWork();
@@ -206,9 +206,9 @@ void SearchCoordinator::finished() {
   active_.reset();
   if (current) {
     const auto result = watcher_.result();
-    filter_.matches = result.matches;
-    filter_.mime_names = result.mime_names;
-    filter_.searching = !query_.isEmpty();
+    filter_.matches_ = result.matches;
+    filter_.mime_names_ = result.mime_names;
+    filter_.searching_ = !query_.isEmpty();
     filter_.refresh();
   }
   if (pending_) {

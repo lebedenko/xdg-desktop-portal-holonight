@@ -501,7 +501,7 @@ HnApplicationWindow {
                         objectName: "optionsToggle"
                         Layout.row: 0
                         Layout.column: 1
-                        visible: root.controller.choices.length > 0
+                        visible: root.controller.hasChoices
                         text: qsTr("Additional options")
                         onClicked: optionsPopup.open()
                     }
@@ -641,29 +641,31 @@ HnApplicationWindow {
                     ColumnLayout {
                         id: choice
                         required property int index
-                        required property var modelData
+                        required property string label
+                        required property string selected
+                        required property var items
                         Layout.fillWidth: true
                         Controls.Label {
-                            text: choice.modelData.label
+                            text: choice.label
                             Layout.fillWidth: true
                             wrapMode: Text.Wrap
                         }
                         Controls.CheckBox {
                             objectName: "choice-" + choice.index
-                            visible: choice.modelData.items.length === 0
-                            checked: choice.modelData.selected === "true"
-                            Accessible.name: choice.modelData.label
+                            visible: choice.items.length === 0
+                            checked: choice.selected === "true"
+                            Accessible.name: choice.label
                             onClicked: root.controller.setChoice(choice.index, checked ? "true" : "false")
                         }
                         Controls.ComboBox {
                             objectName: "choice-" + choice.index
-                            visible: choice.modelData.items.length > 0
+                            visible: choice.items.length > 0
                             Layout.fillWidth: true
-                            model: choice.modelData.items
+                            model: choice.items
                             textRole: "label"
                             valueRole: "id"
-                            currentIndex: indexOfValue(choice.modelData.selected)
-                            Accessible.name: choice.modelData.label
+                            currentIndex: indexOfValue(choice.selected)
+                            Accessible.name: choice.label
                             onActivated: root.controller.setChoice(choice.index, currentValue)
                         }
                     }
