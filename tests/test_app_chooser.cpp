@@ -262,8 +262,16 @@ class AppChooserTests : public QObject {
   void applicationModel() {
     ApplicationListModel model;
     QAbstractItemModelTester tester(&model);
-    const ApplicationRecord other{"x", "Example", {}, {}, false, false, false};
-    const ApplicationRecord recommended{"y", "Viewer", "Notes", {}, true, true, true};
+    const ApplicationRecord other{.appId = "x", .name = "Example", .description = {}, .icon = {}};
+    const ApplicationRecord recommended{
+        .appId = "y",
+        .name = "Viewer",
+        .description = "Notes",
+        .icon = {},
+        .recommended = true,
+        .isDefault = true,
+        .resolved = true,
+    };
     model.replace({other, recommended, other});
     QCOMPARE(model.rowCount(), 2);
     QCOMPARE(model.rowFor("x"), 1);
@@ -470,7 +478,9 @@ class AppChooserTests : public QObject {
   void boundedDelegates() {
     for (int count : {10, 100, 1000}) {
       QStringList ids;
-      for (int i = 0; i < count; ++i) ids.append("unknown" + QString::number(i));
+      for (int i = 0; i < count; ++i) {
+        ids.append("unknown" + QString::number(i));
+      }
       AppChooser chooser(ids, {}, {});
       QWindow* window = nullptr;
       QmlPresenter presenter([&](QWindow* created, const QString& parent) {
@@ -496,16 +506,8 @@ class AppChooserTests : public QObject {
     }
   }
 
-  void keyboardAndLayout() {
-    QWindow* window = nullptr;
-    AppChooser chooser(offered, mime, {});
-    AppChooser escape(offered, {}, {});
-    QmlPresenter presenter([&](QWindow* created, const QString& parent) {
-      window = created;
-      return new WaylandParent(created, parent, created);
-    });
-    QVERIFY(presenter.show(&chooser, {}));
-    QTRY_VERIFY(window->isVisible());
+ private:
+  static void verifyLayout(QWindow* window) {
     auto* search = window->findChild<QQuickItem*>("appSearch");
     auto* list = window->findChild<QQuickItem*>("appList");
     auto* always = window->findChild<QQuickItem*>("alwaysUse");
@@ -538,6 +540,8 @@ class AppChooserTests : public QObject {
     QTRY_VERIFY(qAbs(center(always) - center(open)) <= 1);
     QVERIFY(!always->property("checked").toBool());
     QVERIFY(always->isEnabled());
+  }
+  void verifyAppearance(QWindow* window) {
     const auto color = window->property("color");
     auto* fileIcon = window->findChild<QQuickItem*>("appFileIcon");
     QVERIFY(fileIcon);
@@ -554,6 +558,30 @@ class AppChooserTests : public QObject {
     QVERIFY(lightIcon);
     QTRY_VERIFY(!lightIcon->image().isNull());
     QVERIFY(lightIcon->image().pixelColor(10, 10) != darkText);
+  }
+
+ private slots:
+  void keyboardAndLayout() {
+    QWindow* window = nullptr;
+    AppChooser chooser(offered, mime, {});
+    AppChooser escape(offered, {}, {});
+    QmlPresenter presenter([&](QWindow* created, const QString& parent) {
+      window = created;
+      return new WaylandParent(created, parent, created);
+    });
+    QVERIFY(presenter.show(&chooser, {}));
+    QTRY_VERIFY(window->isVisible());
+    verifyLayout(window);
+    verifyAppearance(window);
+    if (QTest::currentTestFailed()) {
+      return;
+    }
+    auto* search = window->findChild<QQuickItem*>("appSearch");
+    auto* list = window->findChild<QQuickItem*>("appList");
+    auto* always = window->findChild<QQuickItem*>("alwaysUse");
+    auto* open = window->findChild<QQuickItem*>("openApp");
+    auto* body = window->findChild<QQuickItem*>("appContent");
+    QVERIFY(search && list && always && open && body);
     QCOMPARE(chooser.selected(), "editor");
     window->resize(360, 320);
     QTRY_VERIFY(body->property("contentHeight").toReal() > body->height());

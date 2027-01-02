@@ -157,17 +157,19 @@ class SettingsTests : public QObject {
     Backend backend(QDBusConnection::sessionBus(), &presenter);
     QVERIFY(backend.start());
     SettingsPortalBackend direct({});
-    for (const auto& patterns : QList<QStringList>{{},
-                                                   {""},
-                                                   {"*"},
-                                                   {"org.*"},
-                                                   {"org.freedesktop.*"},
-                                                   {AppearanceNs},
-                                                   {"other", "org.*"},
-                                                   {"other"},
-                                                   {"org.*.*"},
-                                                   {"org**"},
-                                                   {"*appearance"}}) {
+    for (const auto& patterns : QList<QStringList>{
+             {},
+             {""},
+             {"*"},
+             {"org.*"},
+             {"org.freedesktop.*"},
+             {AppearanceNs},
+             {"other", "org.*"},
+             {"other"},
+             {"org.*.*"},
+             {"org**"},
+             {"*appearance"},
+         }) {
       const bool matches = patterns.isEmpty() || patterns.size() == 2 ||
                            QStringList{"", "*", "org.*", "org.freedesktop.*", AppearanceNs}.contains(patterns.first());
       QCOMPARE(direct.ReadAll(patterns).contains(AppearanceNs), matches);

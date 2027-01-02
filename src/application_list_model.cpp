@@ -1,7 +1,5 @@
 #include "application_list_model.h"
 
-#include <QSet>
-
 namespace Portal {
 int ApplicationListModel::rowCount(const QModelIndex& parent) const {
   return parent.isValid() ? 0 : static_cast<int>(visible_.size());
@@ -12,21 +10,25 @@ const ApplicationRecord* ApplicationListModel::at(int row) const {
 }
 
 QHash<int, QByteArray> ApplicationListModel::roleNames() const {
-  return {{AppId, "appId"},
-          {Name, "name"},
-          {Description, "description"},
-          {Icon, "iconName"},
-          {Recommended, "recommended"},
-          {IsDefault, "isDefault"},
-          {Resolved, "resolved"},
-          {FirstInGroup, "firstInGroup"},
-          {LastInGroup, "lastInGroup"}};
+  return {
+      {AppId, "appId"},
+      {Name, "name"},
+      {Description, "description"},
+      {Icon, "iconName"},
+      {Recommended, "recommended"},
+      {IsDefault, "isDefault"},
+      {Resolved, "resolved"},
+      {FirstInGroup, "firstInGroup"},
+      {LastInGroup, "lastInGroup"},
+  };
 }
 
 QVariant ApplicationListModel::data(const QModelIndex& index, int role) const {
   const int row = index.row();
   const auto* app = at(row);
-  if (!app) return {};
+  if (app == nullptr) {
+    return {};
+  }
   switch (role) {
     case AppId:
       return app->appId;
@@ -59,7 +61,9 @@ void ApplicationListModel::replace(QList<ApplicationRecord> records) {
 }
 
 bool ApplicationListModel::filter(const QString& query, ApplicationGroup group) {
-  if (query_ == query && group_ == group) return false;
+  if (query_ == query && group_ == group) {
+    return false;
+  }
   beginResetModel();
   query_ = query;
   group_ = group;
@@ -72,10 +76,14 @@ void ApplicationListModel::rebuild() {
   visible_.clear();
   rows_.clear();
   for (bool recommended : {true, false}) {
-    if (group_ != ApplicationGroup::All && recommended != (group_ == ApplicationGroup::Recommended)) continue;
+    if (group_ != ApplicationGroup::All && recommended != (group_ == ApplicationGroup::Recommended)) {
+      continue;
+    }
     for (int i = 0; i < records_.size(); ++i) {
       const auto& app = records_.at(i);
-      if (app.recommended != recommended || app.appId.isEmpty() || rows_.contains(app.appId)) continue;
+      if (app.recommended != recommended || app.appId.isEmpty() || rows_.contains(app.appId)) {
+        continue;
+      }
       if (app.name.contains(query_, Qt::CaseInsensitive) || app.description.contains(query_, Qt::CaseInsensitive) ||
           app.appId.contains(query_, Qt::CaseInsensitive)) {
         rows_.insert(app.appId, rowCount());

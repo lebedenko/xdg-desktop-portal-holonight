@@ -21,6 +21,7 @@
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <span>
 #include <wayland-client.h>
 
 // A manual native host. It never moves the pointer, activates a window or synthesizes input.
@@ -242,7 +243,8 @@ struct Probe {
 int main(int argc, char** argv) {
   // GIO caches XDG directories. Isolate demo associations before initializing Qt or GIO.
   std::optional<QTemporaryDir> demoConfig;
-  if (argc > 1 && QString::fromLocal8Bit(argv[1]) == "--demo") {
+  const std::span rawArguments(argv, static_cast<std::size_t>(argc));
+  if (rawArguments.size() > 1 && QString::fromLocal8Bit(rawArguments[1]) == "--demo") {
     demoConfig.emplace();
     if (!demoConfig->isValid()) {
       return 1;

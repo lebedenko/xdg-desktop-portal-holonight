@@ -66,7 +66,9 @@ struct Discovery {
 };
 
 QString defaultHandler(const QString& mime, QSet<QString>& recommended, QString& name) {
-  if (mime.isEmpty()) return {};
+  if (mime.isEmpty()) {
+    return {};
+  }
   const auto type = mime.toUtf8();
   const std::unique_ptr<GAppInfo, decltype(&g_object_unref)> handler(
       g_app_info_get_default_for_type(type.constData(), FALSE), g_object_unref);
@@ -75,21 +77,27 @@ QString defaultHandler(const QString& mime, QSet<QString>& recommended, QString&
   for (auto* item = apps.get(); item != nullptr; item = item->next) {
     recommended.insert(desktopId(G_APP_INFO(item->data)));
   }
-  if (!handler) return {};
+  if (!handler) {
+    return {};
+  }
   name = QString::fromUtf8(g_app_info_get_display_name(handler.get()));
   return desktopId(handler.get());
 }
 
 Discovery discover(const QStringList& choices, const QString& mime, const QString& lastChoice,
                    const std::atomic_bool& cancelled) {
-  if (cancelled.load()) return {};
+  if (cancelled.load()) {
+    return {};
+  }
   Discovery result;
   QSet<QString> recommended;
   const auto defaultId = defaultHandler(mime, recommended, result.handler);
   QSet<QString> seen;
   QString offeredDefault;
   for (const auto& appId : choices) {
-    if (cancelled.load()) return {};
+    if (cancelled.load()) {
+      return {};
+    }
     if (appId.isEmpty() || seen.contains(appId)) {
       continue;
     }
@@ -105,7 +113,15 @@ Discovery discover(const QStringList& choices, const QString& mime, const QStrin
     const auto name = resolved ? QString::fromUtf8(g_app_info_get_display_name(app)) : appId;
     const auto description = resolved ? QString::fromUtf8(g_app_info_get_description(app)) : QString{};
     const auto icon = resolved ? iconName(app) : QString{};
-    result.records.append({appId, name, description, icon, suggested, current, resolved});
+    result.records.append({
+        .appId = appId,
+        .name = name,
+        .description = description,
+        .icon = icon,
+        .recommended = suggested,
+        .isDefault = current,
+        .resolved = resolved,
+    });
   }
   result.initial = seen.contains(lastChoice) ? lastChoice : offeredDefault;
   if (result.initial.isEmpty() && !result.records.isEmpty()) {
@@ -166,7 +182,9 @@ void AppChooser::stop() {
   }
   discardAttempt();
   state_ = State::Stopped;
-  if (discovery_cancel_) discovery_cancel_->store(true);
+  if (discovery_cancel_) {
+    discovery_cancel_->store(true);
+  }
   replacement_.reset();
   preview_->clear();
   connect(preview_, &PreviewService::shutdownFinished, preview_, &QObject::deleteLater);
@@ -209,7 +227,9 @@ void AppChooser::loadFile(const QString& uri) {
 }
 
 void AppChooser::update(const QStringList& choices) {
-  if (state_ == State::Stopped) return;
+  if (state_ == State::Stopped) {
+    return;
+  }
   if (!choices.contains(selected_)) {
     selected_.clear();
     discardAttempt();
@@ -230,7 +250,9 @@ void AppChooser::resolve(const QStringList& choices) {
   connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation = discovery_generation_] {
     watcher->deleteLater();
     discovery_cancel_.reset();
-    if (state_ == State::Stopped) return;
+    if (state_ == State::Stopped) {
+      return;
+    }
     if (generation != discovery_generation_) {
       const auto latest = std::move(*replacement_);
       replacement_.reset();
@@ -238,11 +260,14 @@ void AppChooser::resolve(const QStringList& choices) {
       return;
     }
     auto result = watcher->result();
-    if (generation == 0) selected_ = result.initial;
-    if (result.handler.isEmpty())
+    if (generation == 0) {
+      selected_ = result.initial;
+    }
+    if (result.handler.isEmpty()) {
       details_.remove("handler");
-    else
+    } else {
       details_["handler"] = result.handler;
+    }
     error_.clear();
     applications_.replace(std::move(result.records));
     refresh();
@@ -255,13 +280,17 @@ void AppChooser::resolve(const QStringList& choices) {
   });
   watcher->setFuture(
       QtConcurrent::run([choices, mime = content_type_, last = last_choice_, token, before = before_discovery_] {
-        if (before) before();
+        if (before) {
+          before();
+        }
         return discover(choices, mime, last, *token);
       }));
 }
 
 void AppChooser::filter(const QString& query, int group) {
-  if (applications_.filter(query.trimmed(), static_cast<ApplicationGroup>(group))) refresh();
+  if (applications_.filter(query.trimmed(), static_cast<ApplicationGroup>(group))) {
+    refresh();
+  }
 }
 
 void AppChooser::refresh() {
@@ -279,11 +308,15 @@ bool AppChooser::canPersist() const {
 }
 
 void AppChooser::selectRow(int row) {
-  if (const auto* app = applications_.at(row)) select(app->appId);
+  if (const auto* app = applications_.at(row)) {
+    select(app->appId);
+  }
 }
 
 void AppChooser::select(const QString& appId) {
-  if (state_ != State::Idle || discovery_cancel_ || appId == selected_ || applications_.rowFor(appId) < 0) return;
+  if (state_ != State::Idle || discovery_cancel_ || appId == selected_ || applications_.rowFor(appId) < 0) {
+    return;
+  }
   selected_ = appId;
   error_.clear();
   emit selectionChanged();
@@ -294,7 +327,7 @@ void AppChooser::open(bool persist) {
     return;
   }
   state_ = State::Activating;
-  pending_ = {selected_, persist, ++generation_};
+  pending_ = {.id = selected_, .persist = persist, .generation = ++generation_};
   deadline_.start(400);
   emit selectionChanged();
   emit activationRequested(generation_);
@@ -313,7 +346,9 @@ void AppChooser::finish(quint64 generation, const QString& token) {
   }
   if (discovery_cancel_) {
     deadline_.stop();
-    if (!deferred_token_) deferred_token_ = token;
+    if (!deferred_token_) {
+      deferred_token_ = token;
+    }
     return;
   }
   const auto attempt = pending_;
