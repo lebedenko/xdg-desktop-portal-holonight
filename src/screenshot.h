@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QPointer>
 
+#include <cstdint>
 #include <functional>
 
 class QColor;
@@ -15,6 +16,7 @@ class ScreenshotRequest;
 class AccessPortal;
 
 class ScreenshotPortal final : public QObject {
+  Q_OBJECT
  public:
   enum class Target { Desktop, Area, Choice, Color };
   using ImageResult = std::function<void(const QImage&)>;
@@ -24,7 +26,11 @@ class ScreenshotPortal final : public QObject {
   using Capture = std::function<void(ImageResult)>;
   using Review = std::function<void(Target, const QString&, const QImage&, ImageResult, ColorResult, EndReview)>;
 
-  explicit ScreenshotPortal(Capture capture = {}, Review review = {});
+  // Optional test observer. The first three checkpoints run on the worker.
+  enum class Checkpoint : std::uint8_t { BeforeEncode, Encoding, Encoded, Cancelling, Ready, Staged };
+  using Observer = std::function<void(Checkpoint)>;
+
+  explicit ScreenshotPortal(Capture capture = {}, Review review = {}, Observer observer = {});
   ~ScreenshotPortal() override;
   static QString introspection();
   bool handleMessage(const QDBusMessage& message, QDBusConnection connection, bool stopping,
@@ -32,7 +38,11 @@ class ScreenshotPortal final : public QObject {
   bool active() const;
   void shutdown();
 
+ signals:
+  void retired();
+
  private:
+  Observer observer_;
   Capture capture_;
   Review review_;
   QPointer<ScreenshotRequest> active_;

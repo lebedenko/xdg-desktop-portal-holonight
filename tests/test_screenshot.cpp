@@ -7,10 +7,18 @@
 #include <QDBusPendingCall>
 #include <QDir>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QImage>
+#include <QScopeGuard>
+#include <QScreen>
+#include <QSemaphore>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUrl>
+
+#include <array>
+#include <atomic>
 
 using namespace Portal;
 
@@ -19,6 +27,51 @@ namespace {
 constexpr auto Interface = "org.freedesktop.impl.portal.Screenshot";
 constexpr auto BrokerName = "org.freedesktop.portal.Desktop";
 constexpr auto Handle = "/org/freedesktop/portal/desktop/request/test/first";
+
+using Checkpoint = ScreenshotPortal::Checkpoint;
+
+struct ExportProbe {
+  std::optional<Checkpoint> block;
+  QSemaphore entered;
+  QSemaphore resume;
+  std::atomic_int encodes = 0;
+  std::atomic_bool released = false;
+  bool cancelling = false;
+  std::function<void(Checkpoint)> publication;
+
+  void observe(Checkpoint point) {
+    if (point == Checkpoint::Encoding) {
+      ++encodes;
+    }
+    if (point == Checkpoint::Cancelling) {
+      cancelling = true;
+    }
+    if ((point == Checkpoint::Ready || point == Checkpoint::Staged) && publication) {
+      publication(point);
+    }
+    if (point == block) {
+      entered.release();
+      resume.acquire();
+    }
+  }
+};
+
+QImage trackedPixels(const std::shared_ptr<ExportProbe>& probe) {
+  struct Pixels {
+    std::shared_ptr<ExportProbe> probe;
+    alignas(QRgb) std::array<uchar, 4> value{};
+  };
+  auto* storage = new Pixels{.probe = probe};
+  return {storage->value.data(),
+          1,
+          1,
+          QImage::Format_RGB32,
+          [](void* data) {
+            std::unique_ptr<Pixels> pixels(static_cast<Pixels*>(data));
+            pixels->probe->released = true;
+          },
+          storage};
+}
 
 class Desktop final : public QDBusVirtualObject {
  public:
@@ -32,6 +85,8 @@ class Desktop final : public QDBusVirtualObject {
   ScreenshotPortal::ImageResult share;
   ScreenshotPortal::ColorResult pick;
   ScreenshotPortal::EndReview endReview;
+  SettingsPortalBackend settings{{}};
+  std::shared_ptr<ExportProbe> probe = std::make_shared<ExportProbe>();
   ScreenshotPortal portal{[this](auto callback) {
                             ++captureCount;
                             acquired = std::move(callback);
@@ -44,10 +99,14 @@ class Desktop final : public QDBusVirtualObject {
                             share = std::move(shareCallback);
                             pick = std::move(pickCallback);
                             endReview = std::move(endCallback);
-                          }};
+                          },
+                          [state = probe](Checkpoint point) { state->observe(point); }};
 
   QString introspect(const QString&) const override { return ScreenshotPortal::introspection(); }
   bool handleMessage(const QDBusMessage& message, const QDBusConnection& connection) override {
+    if (message.interface() == "org.freedesktop.impl.portal.Settings") {
+      return settings.handleMessage(message, connection);
+    }
     return portal.handleMessage(message, connection, false);
   }
 };
@@ -78,7 +137,7 @@ class ScreenshotTest final : public QObject {
   void initTestCase() {
     QVERIFY(runtime_.isValid());
     qputenv("XDG_RUNTIME_DIR", runtime_.path().toUtf8());
-    qDBusRegisterMetaType<SettingsPortalAccentColor>();
+    qDBusRegisterMetaType<QMap<QString, QVariantMap>>();
     QVERIFY(server_.registerService(BusName));
     QVERIFY(broker_.registerService(BrokerName));
   }
@@ -150,7 +209,11 @@ class ScreenshotTest final : public QObject {
     QVERIFY(!desktop_->reviewTarget);
     QVERIFY(!pending.isFinished());
     QVERIFY(QDir(runtime_.path()).isEmpty());
-    desktop_->acquired(pixels());
+    QImage source(4, 3, QImage::Format_ARGB32);
+    source.fill(Qt::red);
+    source.setPixelColor(2, 1, QColor(17, 42, 93, 128));
+    const auto expected = expectedReview == static_cast<int>(Desktop::Target::Area) ? source.copy(1, 1, 2, 1) : source;
+    desktop_->acquired(source);
     if (expectedReview >= 0) {
       QVERIFY(desktop_->reviewTarget);
       QCOMPARE(int(*desktop_->reviewTarget), expectedReview);
@@ -160,7 +223,7 @@ class ScreenshotTest final : public QObject {
       QCoreApplication::processEvents();
       QVERIFY(!pending.isFinished());
       QVERIFY(QDir(runtime_.path()).isEmpty());
-      desktop_->share(pixels());
+      desktop_->share(expected);
       desktop_->share(pixels());
     } else {
       QVERIFY(!desktop_->reviewTarget);
@@ -176,7 +239,8 @@ class ScreenshotTest final : public QObject {
     QCOMPARE(png.dir().path().section('/', 0, -2), runtime_.path());
     const QFileInfo directory(png.absolutePath());
     QVERIFY(!(directory.permissions() & (QFile::ReadGroup | QFile::ReadOther)));
-    QCOMPARE(QImage(png.absoluteFilePath()).pixelColor(0, 0), QColor(Qt::red));
+    QCOMPARE(QImage(png.absoluteFilePath()).convertToFormat(QImage::Format_ARGB32), expected);
+    QCOMPARE(desktop_->probe->encodes.load(), 1);
     QVERIFY(QFile::remove(png.absoluteFilePath()));
     QVERIFY(QDir().rmdir(png.absolutePath()));
   }
@@ -202,6 +266,7 @@ class ScreenshotTest final : public QObject {
     QCOMPARE(rgb.red, 0.0);
     QCOMPARE(rgb.green, 1.0);
     QCOMPARE(rgb.blue, 0.0);
+    QCOMPARE(desktop_->probe->encodes.load(), 0);
     QVERIFY(QDir(runtime_.path()).isEmpty());
   }
 
@@ -263,6 +328,7 @@ class ScreenshotTest final : public QObject {
     desktop_->share(pixels());
     QTRY_VERIFY(pending.isFinished());
     QCOMPARE(pending.reply().arguments().value(0).toUInt(), response);
+    QCOMPARE(desktop_->probe->encodes.load(), 0);
     QVERIFY(results(pending).isEmpty());
     QVERIFY(QDir(runtime_.path()).isEmpty());
   }
@@ -278,35 +344,145 @@ class ScreenshotTest final : public QObject {
     QTRY_VERIFY(QDir(runtime_.path()).isEmpty());
   }
 
-  void shutdownBeforePublicationKeepsNoPng_data() {
-    QTest::addColumn<bool>("staged");
-    QTest::addColumn<QVariantMap>("options");
-    QTest::newRow("encoded") << false << QVariantMap{};
-    QTest::newRow("staged") << true << QVariantMap{};
+  static void cancelExport_data() {
+    QTest::addColumn<Checkpoint>("gate");
+    QTest::addColumn<QString>("reason");
+    QTest::newRow("before entry") << Checkpoint::BeforeEncode << QString("close");
+    QTest::newRow("encoding") << Checkpoint::Encoding << QString("close");
+    QTest::newRow("before delivery") << Checkpoint::Encoded << QString("close");
+    QTest::newRow("broker loss") << Checkpoint::Encoding << QString("broker");
+    QTest::newRow("layout") << Checkpoint::Encoding << QString("layout");
+    QTest::newRow("shutdown") << Checkpoint::Encoding << QString("shutdown");
+  }
+
+  void cancelExport() {
+    QFETCH(Checkpoint, gate);
+    QFETCH(QString, reason);
+    const auto probe = desktop_->probe;
+    probe->block = gate;
+    auto unblock = qScopeGuard([probe] { probe->resume.release(); });
+    QSignalSpy retired(&desktop_->portal, &ScreenshotPortal::retired);
+    connect(&desktop_->portal, &ScreenshotPortal::retired, this, [probe] { QVERIFY(probe->released.load()); });
+    auto pending = call(broker_, "Screenshot", {});
+    QTRY_COMPARE(desktop_->captureCount, 1);
+    desktop_->acquired(pixels());
+    desktop_->share(trackedPixels(probe));
+    QTRY_VERIFY(probe->entered.available());
+    QCOMPARE(probe->released.load(), gate == Checkpoint::Encoded);
+    QList<QDBusPendingCall> closes;
+    if (reason == "close") {
+      for (int i = 0; i < 2; ++i) {
+        closes.append(serverCall(Handle, "org.freedesktop.impl.portal.Request", "Close", {}, &broker_));
+      }
+    } else if (reason == "broker") {
+      QVERIFY(broker_.unregisterService(BrokerName));
+    } else if (reason == "layout") {
+      auto* screen = QGuiApplication::primaryScreen();
+      QVERIFY(screen);
+      emit screen->geometryChanged(screen->geometry());
+    } else {
+      desktop_->portal.shutdown();
+      desktop_->portal.shutdown();
+    }
+    QTRY_VERIFY(probe->cancelling);
+    if (reason == "broker") {
+      QVERIFY(broker_.registerService(BrokerName));
+    }
+    auto settings = serverCall(DesktopPath, "org.freedesktop.impl.portal.Settings", "ReadAll", {QStringList{}});
+    QTRY_VERIFY(settings.isFinished());
+    QCOMPARE(settings.reply().signature(), "a{sa{sv}}");
+    auto busy = call(broker_, "Screenshot", {});
+    QTRY_VERIFY(busy.isFinished());
+    QCOMPARE(busy.reply().arguments().value(0).toUInt(), 2U);
+    QVERIFY(desktop_->portal.active());
+    QVERIFY(!pending.isFinished());
+    QVERIFY(retired.isEmpty());
+    for (const auto& close : closes) {
+      QVERIFY(!close.isFinished());
+    }
+    probe->resume.release();
+    unblock.dismiss();
+    QTRY_VERIFY(pending.isFinished());
+    QCOMPARE(pending.reply().arguments().value(0).toUInt(), reason == "layout" || reason == "shutdown" ? 2U : 1U);
+    QVERIFY(results(pending).isEmpty());
+    QVERIFY(probe->released.load());
+    QCOMPARE(probe->encodes.load(), gate == Checkpoint::BeforeEncode ? 0 : 1);
+    QCOMPARE(retired.size(), 1);
+    for (const auto& close : closes) {
+      QTRY_VERIFY(close.isFinished());
+      QCOMPARE(close.reply().type(), QDBusMessage::ReplyMessage);
+    }
+    QVERIFY(!desktop_->portal.active());
+    QVERIFY(QDir(runtime_.path()).isEmpty());
+
+    if (reason == "close") {
+      probe->block.reset();
+      auto retry = call(broker_, "Screenshot", {{"permission_store_checked", true}});
+      QTRY_COMPARE(desktop_->captureCount, 2);
+      desktop_->share(pixels());
+      desktop_->acquired(pixels());
+      QTRY_VERIFY(retry.isFinished());
+      QCOMPARE(retry.reply().arguments().value(0).toUInt(), 0U);
+      const QFileInfo file(QUrl(results(retry).value("uri").toString()).toLocalFile());
+      QCOMPARE(QImage(file.absoluteFilePath()).pixelColor(0, 0), QColor(Qt::red));
+      QVERIFY(QFile::remove(file.absoluteFilePath()));
+      QVERIFY(QDir().rmdir(file.absolutePath()));
+      QCOMPARE(retired.size(), 2);
+    }
+  }
+
+  static void shutdownBeforePublicationKeepsNoPng_data() {
+    QTest::addColumn<Checkpoint>("boundary");
+    QTest::newRow("encoded") << Checkpoint::Ready;
+    QTest::newRow("staged") << Checkpoint::Staged;
   }
 
   void shutdownBeforePublicationKeepsNoPng() {
-    QFETCH(bool, staged);
-    QFETCH(QVariantMap, options);
-    auto pending = call(broker_, "Screenshot", options);
+    QFETCH(Checkpoint, boundary);
+    auto pending = call(broker_, "Screenshot", {});
+    QTRY_COMPARE(desktop_->captureCount, 1);
+    desktop_->probe->publication = [&](Checkpoint point) {
+      if (point != boundary) {
+        return;
+      }
+      QVERIFY(!pending.isFinished());
+      const auto directories = QDir(runtime_.path()).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+      QCOMPARE(directories.size(), boundary == Checkpoint::Staged ? 1 : 0);
+      if (!directories.isEmpty()) {
+        QVERIFY(!QFile::exists(QDir(runtime_.path()).filePath(directories.first() + "/Screenshot.png")));
+      }
+      desktop_->portal.shutdown();
+    };
+    desktop_->acquired(pixels());
+    desktop_->share(pixels());
+    QTRY_VERIFY(pending.isFinished());
+    QCOMPARE(pending.reply().arguments().value(0).toUInt(), 2U);
+    QVERIFY(results(pending).isEmpty());
+    QVERIFY(QDir(runtime_.path()).isEmpty());
+  }
+
+  static void exportFailure_data() {
+    QTest::addColumn<bool>("encoding");
+    QTest::newRow("null image") << true;
+    QTest::newRow("commit failure") << false;
+  }
+
+  void exportFailure() {
+    QFETCH(bool, encoding);
+    auto pending = call(broker_, "Screenshot", {});
     QTRY_COMPARE(desktop_->captureCount, 1);
     desktop_->acquired(pixels());
-    QVERIFY(desktop_->share);
-    desktop_->share(pixels());
-    auto* request = desktop_->portal.findChild<QDBusVirtualObject*>();
-    QVERIFY(request);
-    // Run encoding only. The publication event posted by encoding runs in the next pass.
-    QCoreApplication::sendPostedEvents(request, QEvent::MetaCall);
-    QVERIFY(!pending.isFinished());
-    QVERIFY(QDir(runtime_.path()).isEmpty());
-    if (staged) {
-      QCoreApplication::sendPostedEvents(request, QEvent::MetaCall);
-      const auto directories = QDir(runtime_.path()).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-      QCOMPARE(directories.size(), 1);
-      QVERIFY(!QFile::exists(QDir(runtime_.path()).filePath(directories.first() + "/Screenshot.png")));
-      QVERIFY(!pending.isFinished());
+    if (!encoding) {
+      desktop_->probe->publication = [this](Checkpoint point) {
+        if (point == Checkpoint::Staged) {
+          // Force atomic rename to fail after writing the temporary file.
+          const auto dirs = QDir(runtime_.path()).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+          QCOMPARE(dirs.size(), 1);
+          QVERIFY(QDir(runtime_.path()).mkdir(dirs.first() + "/Screenshot.png"));
+        }
+      };
     }
-    desktop_->portal.shutdown();
+    desktop_->share(encoding ? QImage{} : pixels());
     QTRY_VERIFY(pending.isFinished());
     QCOMPARE(pending.reply().arguments().value(0).toUInt(), 2U);
     QVERIFY(results(pending).isEmpty());
@@ -349,5 +525,10 @@ class ScreenshotTest final : public QObject {
   std::unique_ptr<Desktop> desktop_;
 };
 
-QTEST_GUILESS_MAIN(ScreenshotTest)
+int main(int argc, char** argv) {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  QGuiApplication app(argc, argv);
+  ScreenshotTest test;
+  return QTest::qExec(&test, argc, argv);
+}
 #include "test_screenshot.moc"

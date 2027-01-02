@@ -95,14 +95,11 @@ Backend::Backend(QDBusConnection connection, Presenter* presenter, HolonightFile
   connection_.connect({}, "/org/freedesktop/DBus/Local", "org.freedesktop.DBus.Local", "Disconnected", this,
                       SLOT(connectionLost()));
 }
-void Backend::connectionLost() {
-  shutdown();
-  emit disconnected();
-}
+void Backend::connectionLost() { shutdown(); }
 Backend::~Backend() { shutdown(); }
 bool Backend::start() {
   if (service_registered_) {
-    return true;
+    return !stopping_;
   }
   if (!connection_.registerVirtualObject(DesktopPath, this)) {
     return false;
@@ -118,6 +115,9 @@ bool Backend::start() {
   return true;
 }
 void Backend::shutdown() {
+  if (stopping_) {
+    return;
+  }
   stopping_ = true;
 #ifdef HOLONIGHT_PORTAL_SCREENSHOT
   screenshot_.shutdown();
@@ -129,6 +129,16 @@ void Backend::shutdown() {
   for (auto* request : requests) {
     request->complete(2, {});
   }
+#ifdef HOLONIGHT_PORTAL_SCREENSHOT
+  if (screenshot_.active()) {
+    connect(&screenshot_, &ScreenshotPortal::retired, this, &Backend::finishShutdown, Qt::SingleShotConnection);
+    return;
+  }
+#endif
+  finishShutdown();
+}
+
+void Backend::finishShutdown() {
   if (service_registered_) {
     connection_.unregisterService(BusName);
   }
@@ -137,6 +147,7 @@ void Backend::shutdown() {
   }
   service_registered_ = false;
   object_registered_ = false;
+  emit shutdownComplete();
 }
 QString Backend::introspect(const QString& /*path*/) const {
   QString xml = "<interface name=\"org.freedesktop.impl.portal.FileChooser\">";

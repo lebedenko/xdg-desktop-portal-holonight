@@ -13,12 +13,15 @@
 #include <QDBusVariant>
 #include <QDir>
 #include <QFile>
+#include <QFutureWatcher>
 #include <QGuiApplication>
 #include <QSaveFile>
 #include <QScreen>
 #include <QTemporaryDir>
+#include <QtConcurrentRun>
 
 #include <algorithm>
+#include <atomic>
 #include <capture_controller.h>
 #include <grim_acquisition.h>
 #include <png_encoder.h>
@@ -74,12 +77,81 @@ bool reply(const QDBusConnection& connection, const QDBusMessage& call, uint res
   return connection.send(call.createReply({QVariant::fromValue(response), results}));
 }
 
+using Checkpoint = ScreenshotPortal::Checkpoint;
+
+struct ExportResult {
+  QByteArray bytes;
+  QString error;
+};
+
+// One coordinator per request. Each submission has its own invalidation token,
+// independent of the D-Bus handle (which the broker can reuse).
+class ScreenshotExportCoordinator {
+ public:
+  void start(QImage snapshot, const ScreenshotPortal::Observer& observe, QObject* request,
+             std::function<void(ExportResult)> complete) {
+    auto generation = std::make_shared<std::atomic_bool>(true);
+    current_ = generation;
+    QObject::connect(&watcher_, &QFutureWatcher<ExportResult>::finished, request,
+                     [this, generation, complete = std::move(complete)] {
+                       auto result = watcher_.future().takeResult();
+                       if (current_ == generation) {
+                         current_.reset();
+                         complete(std::move(result));
+                       } else {
+                         result.bytes.clear();
+                         complete({});
+                       }
+                     });
+    watcher_.setFuture(QtConcurrent::run([generation, observe, snapshot = std::move(snapshot)] mutable {
+      ExportResult result;
+      {
+        // Move out of the runnable, whose lifetime can extend past finished().
+        const QImage image = std::move(snapshot);
+        if (observe) {
+          observe(Checkpoint::BeforeEncode);
+        }
+        if (!generation->load()) {
+          return result;
+        }
+        QBuffer buffer(&result.bytes);
+        if (!buffer.open(QIODevice::WriteOnly)) {
+          result.error = buffer.errorString();
+          return result;
+        }
+        if (observe) {
+          observe(Checkpoint::Encoding);
+        }
+        result.error = screenshot::encodePng(buffer, image);
+      }
+      if (observe) {
+        observe(Checkpoint::Encoded);
+      }
+      return result;
+    }));
+  }
+
+  bool invalidate() {
+    if (!current_) {
+      return false;
+    }
+    current_->store(false);
+    current_.reset();
+    return true;
+  }
+
+ private:
+  std::shared_ptr<std::atomic_bool> current_;
+  QFutureWatcher<ExportResult> watcher_;
+};
+
 }  // namespace
 
 class ScreenshotRequest final : public QDBusVirtualObject {
  public:
   ScreenshotRequest(QDBusConnection connection, QDBusMessage call, QString handle, CaptureOptions options,
-                    std::function<void()> retired, ScreenshotPortal::Capture capture, ScreenshotPortal::Review review)
+                    std::function<void()> retired, ScreenshotPortal::Capture capture, ScreenshotPortal::Review review,
+                    ScreenshotPortal::Observer observe)
       : connection_(std::move(connection)),
         call_(std::move(call)),
         handle_(std::move(handle)),
@@ -87,6 +159,7 @@ class ScreenshotRequest final : public QDBusVirtualObject {
         retired_(std::move(retired)),
         capture_(std::move(capture)),
         review_(std::move(review)),
+        observe_(std::move(observe)),
         broker_(Broker, connection_, QDBusServiceWatcher::WatchForOwnerChange) {
     connect(&broker_, &QDBusServiceWatcher::serviceOwnerChanged, this,
             [this](const QString&, const QString& oldOwner, const QString& newOwner) {
@@ -111,8 +184,10 @@ class ScreenshotRequest final : public QDBusVirtualObject {
     if (!message.signature().isEmpty()) {
       return connection.send(message.createErrorReply(QDBusError::InvalidArgs, "Close takes no arguments."));
     }
+    message.setDelayedReply(true);
+    closeReplies_.append(message.createReply());
     finish(1);
-    return connection.send(message.createReply());
+    return true;
   }
 
   void start(std::function<void()> acquisitionDone) {
@@ -120,6 +195,18 @@ class ScreenshotRequest final : public QDBusVirtualObject {
     if (!isBroker(connection_, call_.service())) {
       finish(1);
       return;
+    }
+    if (auto* gui = qobject_cast<QGuiApplication*>(QCoreApplication::instance())) {
+      const auto layoutChanged = [this] { finish(2); };
+      connect(gui, &QGuiApplication::screenAdded, this, layoutChanged);
+      connect(gui, &QGuiApplication::screenRemoved, this, layoutChanged);
+      connect(gui, &QGuiApplication::primaryScreenChanged, this, layoutChanged);
+      for (auto* screen : QGuiApplication::screens()) {
+        connect(screen, &QScreen::geometryChanged, this, layoutChanged);
+        connect(screen, &QScreen::orientationChanged, this, layoutChanged);
+        connect(screen, &QScreen::refreshRateChanged, this, layoutChanged);
+        connect(screen, &QScreen::physicalDotsPerInchChanged, this, layoutChanged);
+      }
     }
     if (capture_) {
       capture_([request = QPointer(this)](const QImage& image) {
@@ -133,16 +220,6 @@ class ScreenshotRequest final : public QDBusVirtualObject {
       finish(2);
       return;
     }
-    const auto layoutChanged = [this] { finish(2); };
-    connect(qGuiApp, &QGuiApplication::screenAdded, this, layoutChanged);
-    connect(qGuiApp, &QGuiApplication::screenRemoved, this, layoutChanged);
-    connect(qGuiApp, &QGuiApplication::primaryScreenChanged, this, layoutChanged);
-    for (auto* screen : QGuiApplication::screens()) {
-      connect(screen, &QScreen::geometryChanged, this, layoutChanged);
-      connect(screen, &QScreen::orientationChanged, this, layoutChanged);
-      connect(screen, &QScreen::refreshRateChanged, this, layoutChanged);
-      connect(screen, &QScreen::physicalDotsPerInchChanged, this, layoutChanged);
-    }
     acquisition_ = std::make_unique<screenshot::GrimAcquisition>();
     controller_ = std::make_unique<screenshot::CaptureController>(*acquisition_, std::chrono::milliseconds(0),
                                                                   screenshot::CursorPolicy::Exclude);
@@ -151,11 +228,11 @@ class ScreenshotRequest final : public QDBusVirtualObject {
   }
 
   bool finish(uint response, const QVariantMap& results = {}) {
-    if (stage_ == Stage::Finished) {
+    if (stage_ == Stage::Finished || stage_ == Stage::Cancelling) {
       return false;
     }
-    stage_ = Stage::Finished;
-    raw_ = {};
+    stage_ = Stage::Cancelling;
+    const bool pending = export_.invalidate();
     encoded_.clear();
     publicationFile_.reset();
     publicationDirectory_.reset();
@@ -170,18 +247,36 @@ class ScreenshotRequest final : public QDBusVirtualObject {
       acquisition_->cancel();
     }
     finishAcquisition();
+    if (pending) {
+      cancellationResponse_ = response;
+      if (observe_) {
+        observe_(Checkpoint::Cancelling);
+      }
+      return false;
+    }
+    return finalize(response, results);
+  }
+
+ private:
+  enum class Stage : std::uint8_t { Acquiring, Reviewing, Encoding, Publishing, Cancelling, Finished };
+
+  bool finalize(uint response, const QVariantMap& results) {
+    if (stage_ == Stage::Finished) {
+      return false;
+    }
+    stage_ = Stage::Finished;
     connection_.unregisterObject(handle_);
     if (response == 0 && !isBroker(connection_, call_.service())) {
       response = 1;
     }
     const bool delivered = reply(connection_, call_, response, response == 0 ? results : QVariantMap{});
+    for (const auto& closeReply : closeReplies_) {
+      connection_.send(closeReply);
+    }
     retired_();
     deleteLater();
     return delivered && response == 0;
   }
-
- private:
-  enum class Stage { Acquiring, Reviewing, Encoding, Publishing, Finished };
 
   void finishAcquisition() {
     if (auto done = std::exchange(acquisitionDone_, {})) {
@@ -259,35 +354,45 @@ class ScreenshotRequest final : public QDBusVirtualObject {
   }
 
   void share(const QImage& image) {
-    if (stage_ == Stage::Reviewing && options_.target != Target::Color) {
-      queueEncoding(image);
+    if (stage_ != Stage::Reviewing || options_.target == Target::Color) {
+      return;
     }
+    if (!isBroker(connection_, call_.service())) {
+      finish(1);
+      return;
+    }
+    queueEncoding(image);
   }
 
   void queueEncoding(const QImage& image) {
-    raw_ = image;
+    // CaptureFrame owns its storage, and overlay selections are owned QImages.
+    // Implicit sharing keeps an immutable snapshot without copying the desktop.
+    QImage snapshot = image;
     frozen_.reset();
     stage_ = Stage::Encoding;
-    QMetaObject::invokeMethod(this, [this] { encode(); }, Qt::QueuedConnection);
-  }
-
-  void encode() {
-    if (stage_ != Stage::Encoding) {
-      return;
-    }
-    QString error;
-    {
-      QBuffer buffer(&encoded_);
-      buffer.open(QIODevice::WriteOnly);
-      error = screenshot::encodePng(buffer, raw_);
-    }
-    raw_ = {};
-    if (!error.isEmpty()) {
-      finish(2);
-      return;
-    }
-    stage_ = Stage::Publishing;
-    QMetaObject::invokeMethod(this, [this] { publish(); }, Qt::QueuedConnection);
+    export_.start(std::move(snapshot), observe_, this, [this](ExportResult result) {
+      if (stage_ == Stage::Cancelling) {
+        finalize(cancellationResponse_, {});
+        return;
+      }
+      if (stage_ != Stage::Encoding) {
+        return;
+      }
+      if (!isBroker(connection_, call_.service())) {
+        finish(1);
+        return;
+      }
+      if (!result.error.isEmpty() || result.bytes.isEmpty()) {
+        finish(2);
+        return;
+      }
+      encoded_ = std::move(result.bytes);
+      stage_ = Stage::Publishing;
+      if (observe_) {
+        observe_(Checkpoint::Ready);
+      }
+      QMetaObject::invokeMethod(this, [this] { publish(); }, Qt::QueuedConnection);
+    });
   }
 
   void publish() {
@@ -315,6 +420,9 @@ class ScreenshotRequest final : public QDBusVirtualObject {
       return;
     }
     encoded_.clear();
+    if (observe_) {
+      observe_(Checkpoint::Staged);
+    }
     QMetaObject::invokeMethod(this, [this] { commitPublication(); }, Qt::QueuedConnection);
   }
 
@@ -345,20 +453,23 @@ class ScreenshotRequest final : public QDBusVirtualObject {
   std::function<void()> acquisitionDone_;
   ScreenshotPortal::Capture capture_;
   ScreenshotPortal::Review review_;
+  ScreenshotPortal::Observer observe_;
   QDBusServiceWatcher broker_;
   std::unique_ptr<screenshot::GrimAcquisition> acquisition_;
   std::unique_ptr<screenshot::CaptureController> controller_;
   std::unique_ptr<screenshot::RegionOverlay> overlay_;
   std::optional<screenshot::CaptureFrame> frozen_;
-  QImage raw_;
+  ScreenshotExportCoordinator export_;
+  QList<QDBusMessage> closeReplies_;
+  uint cancellationResponse_ = 2;
   QByteArray encoded_;
   std::unique_ptr<QTemporaryDir> publicationDirectory_;
   std::unique_ptr<QSaveFile> publicationFile_;
   Stage stage_ = Stage::Acquiring;
 };
 
-ScreenshotPortal::ScreenshotPortal(Capture capture, Review review)
-    : capture_(std::move(capture)), review_(std::move(review)) {}
+ScreenshotPortal::ScreenshotPortal(Capture capture, Review review, Observer observer)
+    : observer_(std::move(observer)), capture_(std::move(capture)), review_(std::move(review)) {}
 
 ScreenshotPortal::~ScreenshotPortal() { shutdown(); }
 
@@ -423,8 +534,13 @@ bool ScreenshotPortal::handleMessage(const QDBusMessage& message, QDBusConnectio
         message.createErrorReply("org.holonight.Portal.Error.Busy", "An Access dialog is active. Retry shortly."));
   }
 #endif
-  auto* request =
-      new ScreenshotRequest(connection, message, handle, *options, [this] { active_.clear(); }, capture_, review_);
+  auto* request = new ScreenshotRequest(
+      connection, message, handle, *options,
+      [this] {
+        active_.clear();
+        emit retired();
+      },
+      capture_, review_, observer_);
   if (!connection.registerVirtualObject(handle, request)) {
     delete request;
     return reply(connection, message, 2);

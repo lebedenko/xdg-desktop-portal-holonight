@@ -42,7 +42,9 @@ int main(int argc, char** argv) {
   parser.process(app);
   Portal::QmlPresenter presenter;
   Portal::Backend backend(QDBusConnection::sessionBus(), &presenter);
-  QObject::connect(&backend, &Portal::Backend::disconnected, &app, &QCoreApplication::quit);
+  // Let deferred window cleanup run before exiting. A chooser can veto a Quit event.
+  QObject::connect(
+      &backend, &Portal::Backend::shutdownComplete, &app, [] { QCoreApplication::exit(0); }, Qt::QueuedConnection);
   if (!backend.start()) {
     return 1;
   }
@@ -53,8 +55,8 @@ int main(int argc, char** argv) {
   signalWrite = signalSockets[1];
   QSocketNotifier notifier(signalSockets[0], QSocketNotifier::Read);
   QObject::connect(&notifier, &QSocketNotifier::activated, &app, [&] {
+    notifier.setEnabled(false);
     backend.shutdown();
-    QGuiApplication::quit();
   });
   std::signal(SIGTERM, terminate);
   std::signal(SIGINT, terminate);

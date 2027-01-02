@@ -70,11 +70,12 @@ class Backend : public QDBusVirtualObject {
   [[nodiscard]] QDBusConnection connection() const { return connection_; }
   [[nodiscard]] qsizetype activeRequests() const { return requests_.size(); }
  signals:
-  void disconnected();
+  void shutdownComplete();
  private slots:
   void connectionLost();
 
  private:
+  void finishShutdown();
   bool handleAppChooser(const QDBusMessage& message, const QDBusConnection& connection);
   bool registerRequest(Request* request);
   HolonightFileBrowser::ImageRuntimeOptions runtime_;
