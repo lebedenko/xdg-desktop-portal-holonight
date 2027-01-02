@@ -20,6 +20,7 @@
 #include <QScreen>
 #include <QSemaphore>
 #include <QSignalSpy>
+#include <QStandardItemModel>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUrlQuery>
@@ -93,8 +94,8 @@ QQuickItem* findEntry(QQuickItem* parent, const QString& title) {
   }
   return nullptr;
 }
-// Inspect instantiated delegates, including their displayed title and native identity.
-bool renderedRowsMatch(QQuickItem* content, const QStringList& expected, const QByteArray& folder) {
+// Inspect instantiated delegates, including their displayed title and selection state.
+bool renderedRowsMatch(QQuickItem* content, const QStringList& expected, QAbstractItemModel* model) {
   int delegates = 0;
   for (auto* entry : content->childItems()) {
     if (!entry->property("rowIndex").isValid()) {
@@ -104,8 +105,7 @@ bool renderedRowsMatch(QQuickItem* content, const QStringList& expected, const Q
     const auto row = entry->property("rowIndex").toInt();
     if (row < 0 || row >= expected.size() || entry->property("index").toInt() != row ||
         entry->property("title").toString() != expected.at(row) ||
-        entry->property("nativeId").toString() !=
-            QString::fromLatin1(joinPath(folder, expected.at(row).toUtf8()).toHex())) {
+        entry->property("committedSelection") != model->index(row, 0).data(EntryFilter::SelectedRole)) {
       return false;
     }
   }
@@ -469,15 +469,15 @@ class PortalTests : public QObject {
     QVERIFY(findRow(controller, "file2.txt") >= 0);
     QCOMPARE(findRow(controller, "file10.png"), -1);
     controller.toggle(findRow(controller, "file2.txt"));
-    const auto selection = controller.selectedIds();
+    const auto selection = controller.selection()->selected();
     controller.move(1);
-    QCOMPARE(controller.selectedIds(), selection);
+    QCOMPARE(controller.selection()->selected(), selection);
     controller.setFilterIndex(1);
-    QCOMPARE(controller.selectedIds(), selection);
+    QCOMPARE(controller.selection()->selected(), selection);
     QVERIFY(findRow(controller, "file10.png") >= 0);
     controller.search("file10");
     QTRY_VERIFY(findRow(controller, "sub") < 0);
-    QCOMPARE(controller.selectedIds(), selection);
+    QCOMPARE(controller.selection()->selected(), selection);
     controller.search("nonsense");
     controller.search("");
     QTRY_VERIFY(findRow(controller, "sub") >= 0);
@@ -527,17 +527,17 @@ class PortalTests : public QObject {
     QTRY_VERIFY(!controller.busy());
     controller.pointerSelect(findRow(controller, "a"));
     controller.pointerSelect(findRow(controller, "c"), Qt::ControlModifier);
-    QCOMPARE(controller.selectedIds().size(), 2);
+    QCOMPARE(controller.selection()->selected().size(), 2);
     QCOMPARE(controller.selection()->mode(), HolonightFileBrowser::SelectionSession::Mode::Mark);
     controller.pointerSelect(findRow(controller, "d"), Qt::ShiftModifier);
-    QCOMPARE(controller.selectedIds().size(), 2);
+    QCOMPARE(controller.selection()->selected().size(), 2);
     controller.selectionKey(Qt::Key_V, Qt::ControlModifier, false);
     controller.select(findRow(controller, "a"));
-    QCOMPARE(controller.selectedIds().size(), 2);
+    QCOMPARE(controller.selection()->selected().size(), 2);
     controller.selectionKey(Qt::Key_Space, Qt::NoModifier, true);
-    QCOMPARE(controller.selectedIds().size(), 2);
+    QCOMPARE(controller.selection()->selected().size(), 2);
     controller.selectionKey(Qt::Key_Space, Qt::NoModifier, false);
-    QCOMPARE(controller.selectedIds().size(), 3);
+    QCOMPARE(controller.selection()->selected().size(), 3);
     controller.search("a");
     QTRY_COMPARE(controller.entries()->rowCount(), 1);
     QCOMPARE(controller.selection()->hiddenSelectedCount(), 2);
@@ -550,10 +550,10 @@ class PortalTests : public QObject {
     QVERIFY(reader);
     reader->refresh();
     QTRY_VERIFY(!reader->scanning());
-    QCOMPARE(controller.selectedIds().size(), 2);
+    QCOMPARE(controller.selection()->selected().size(), 2);
     QCOMPARE(controller.selection()->hiddenSelectedCount(), 1);
     QVERIFY(controller.selectionKey(Qt::Key_Escape, Qt::NoModifier, false));
-    QVERIFY(controller.selectedIds().isEmpty());
+    QVERIFY(controller.selection()->selected().isEmpty());
     QCOMPARE(controller.selection()->mode(), HolonightFileBrowser::SelectionSession::Mode::Normal);
   }
   void folderSelectionAndNavigation() {
@@ -567,10 +567,10 @@ class PortalTests : public QObject {
     QSignalSpy done(&controller, &Controller::completed);
     QTRY_VERIFY(!controller.busy());
     controller.toggle(findRow(controller, "child"));
-    QVERIFY(!controller.selectedIds().isEmpty());
+    QVERIFY(!controller.selection()->selected().isEmpty());
     controller.activate(findRow(controller, "child"));
     QTRY_VERIFY(!controller.busy());
-    QVERIFY(controller.selectedIds().isEmpty());
+    QVERIFY(controller.selection()->selected().isEmpty());
     controller.accept();
     QTRY_COMPARE(done.size(), 1);
     QCOMPARE(done.front()[1].toMap().value("uris").toStringList(), QStringList{localUri(joinPath(folder, "child"))});
@@ -990,6 +990,24 @@ class PortalTests : public QObject {
     }
     QCOMPARE(uris.back(), localUri(joinPath(folder, "second")));
   }
+  void largeSelectionMembership() {
+    QStandardItemModel source(10000, 1);
+    Names paths;
+    for (int row = 0; row < source.rowCount(); ++row) {
+      paths.append("/test/" + QByteArray::number(row));
+      source.setData(source.index(row, 0), paths.last(), DirectoryRoles::NativePathRole);
+    }
+    EntryFilter model;
+    model.setSourceModel(&source);
+    QSignalSpy changes(&model, &QAbstractItemModel::dataChanged);
+    QVERIFY(model.updateSelection(paths));
+    QVERIFY(!model.updateSelection(paths));
+    QCOMPARE(changes.size(), 1);
+    QCOMPARE(changes.first().last().value<QList<int>>(), QList<int>{EntryFilter::SelectedRole});
+    for (int row = 0; row < source.rowCount(); ++row) {
+      QVERIFY(model.index(row, 0).data(EntryFilter::SelectedRole).toBool());
+    }
+  }
   void nativeSelectionDistinguishesEqualDisplayNames() {
     QTemporaryDir temp;
     const auto folder = QFile::encodeName(temp.path());
@@ -1005,10 +1023,15 @@ class PortalTests : public QObject {
     for (int row = 0; row < controller.entries()->rowCount(); ++row) {
       const auto path = controller.entries()->index(row, 0).data(DirectoryRoles::NativePathRole).toByteArray();
       if (path == first || path == second) {
+        controller.flushReconciliation();
+        const auto revision = controller.preview_revision_;
         controller.toggle(row);
+        QVERIFY(controller.entries()->index(row, 0).data(EntryFilter::SelectedRole).toBool());
+        QCOMPARE(controller.preview_revision_, revision);
+        QVERIFY(!controller.reconciliation_.isActive());
       }
     }
-    QCOMPARE(controller.selectedIds().size(), 2);
+    QCOMPARE(controller.selection()->selected().size(), 2);
     controller.accept();
     QTRY_COMPARE(done.size(), 1);
     const auto uris = done.front()[1].toMap().value("uris").toStringList();
@@ -1273,7 +1296,7 @@ class PortalTests : public QObject {
         QCOMPARE(presenter.sources->load(), sourceBefore);
         QVERIFY(presenter.caches->load() > cacheBefore);
       }
-      const auto selected = controller->selectedIds();
+      const auto selected = controller->selection()->selected();
       const auto cursor = controller->cursor();
       window->resize(800, 400);
       auto* toggle = window->findChild<QQuickItem*>("previewToggle");
@@ -1281,7 +1304,7 @@ class PortalTests : public QObject {
       QTRY_VERIFY(toggle->isVisible());
       QVERIFY(QMetaObject::invokeMethod(toggle, "clicked"));
       QTRY_VERIFY(rendered(Qt::green));
-      QCOMPARE(controller->selectedIds(), selected);
+      QCOMPARE(controller->selection()->selected(), selected);
       QCOMPARE(controller->cursor(), cursor);
       auto closing = closeRequest(client, handle);
       QTRY_VERIFY(closing.isFinished() && reply.isFinished());
@@ -1407,11 +1430,11 @@ class PortalTests : public QObject {
     const auto textRow = findRow(controller, "b.txt");
     QVERIFY(imageRow >= 0 && textRow >= 0);
     controller.toggle(textRow);
-    const auto selected = controller.selectedIds();
+    const auto selected = controller.selection()->selected();
     controller.select(imageRow);
     QTRY_VERIFY(controller.preview()->hasImage());
     QCOMPARE(controller.preview()->name(), QString("a.png"));
-    QCOMPARE(controller.selectedIds(), selected);
+    QCOMPARE(controller.selection()->selected(), selected);
     controller.select(textRow);
     QCOMPARE(controller.preview()->name(), QString("b.txt"));
     QTRY_VERIFY(!controller.preview()->busy());
@@ -1473,13 +1496,13 @@ class PortalTests : public QObject {
     auto* entry = listing->property("currentItem").value<QObject*>();
     QVERIFY(entry->property("selected").toBool());
     QVERIFY(!entry->property("currentItemSelects").toBool());
-    QVERIFY(controller.selectedIds().contains(entry->property("nativeId").toString()));
+    QVERIFY(entry->property("committedSelection").toBool());
     QCOMPARE(entry->property("secondaryForeground"), entry->property("contentForeground"));
     const auto cursor = controller.cursor();
-    const auto selection = controller.selectedIds();
+    const auto selection = controller.selection()->selected();
     QVERIFY(QMetaObject::invokeMethod(toggle, "clicked"));
     QTRY_VERIFY(preview->isVisible());
-    QCOMPARE(controller.selectedIds(), selection);
+    QCOMPARE(controller.selection()->selected(), selection);
     auto* drawer = window->findChild<QObject*>("previewDrawer");
     QVERIFY(drawer);
     QTRY_VERIFY(drawer->property("opened").toBool());
@@ -1495,7 +1518,7 @@ class PortalTests : public QObject {
     QTRY_VERIFY(!window->property("wide").toBool());
     QTRY_VERIFY(!preview->isVisible());
     QCOMPARE(controller.cursor(), cursor);
-    QCOMPARE(controller.selectedIds(), selection);
+    QCOMPARE(controller.selection()->selected(), selection);
     presenter.close(&controller);
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   }
@@ -1770,7 +1793,7 @@ class PortalTests : public QObject {
                  joinPath(folder, expected.at(row).toUtf8()));
       }
       QTRY_COMPARE(listing->property("count").toInt(), expected.size());
-      QTRY_VERIFY2(renderedRowsMatch(content, expected, folder),
+      QTRY_VERIFY2(renderedRowsMatch(content, expected, controller.entries()),
                    qPrintable("Rendered rows disagree with filtered model for query: " + query));
     }
     presenter.close(&controller);
@@ -2013,9 +2036,9 @@ class PortalTests : public QObject {
       QCOMPARE(controller.cursor(), 0);
     }
     QTest::keyClick(window, Qt::Key_Space);
-    const auto selected = controller.selectedIds();
+    const auto selected = controller.selection()->selected();
     QTest::keyClick(window, Qt::Key_Down);
-    QCOMPARE(controller.selectedIds(), selected);
+    QCOMPARE(controller.selection()->selected(), selected);
     QTest::keyClick(window, Qt::Key_D, Qt::AltModifier);
     auto* location = window->findChild<QQuickItem*>("location");
     QTRY_VERIFY(location->hasActiveFocus());
@@ -2073,13 +2096,13 @@ class PortalTests : public QObject {
     QCOMPARE(controller.cursor(), findRow(controller, "b"));
     controller.setCursor(findRow(controller, "a"));
     QTest::keyClick(window, Qt::Key_V, Qt::ControlModifier);
-    const auto selection = controller.selectedIds();
+    const auto selection = controller.selection()->selected();
     QVERIFY(!selection.isEmpty());
     controller.select(findRow(controller, "b"));
-    QCOMPARE(controller.selectedIds(), selection);
+    QCOMPARE(controller.selection()->selected(), selection);
     controller.setCursor(findRow(controller, "a"));
     QTest::keyClick(window, Qt::Key_Down);
-    QCOMPARE(controller.selectedIds(), selection);
+    QCOMPARE(controller.selection()->selected(), selection);
     QCOMPARE(controller.cursor(), findRow(controller, "b"));
     QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
     QTRY_VERIFY(window->findChild<QQuickItem*>("location")->hasActiveFocus());

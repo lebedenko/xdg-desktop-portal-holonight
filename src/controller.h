@@ -17,19 +17,19 @@
 namespace Portal {
 class EntryFilter : public QSortFilterProxyModel {
  public:
-  static constexpr int NativeIdRole = Qt::UserRole + 100;
+  static constexpr int SelectedRole = Qt::UserRole + 100;
   [[nodiscard]] QVariant data(const QModelIndex& index, int role) const override {
-    if (role == NativeIdRole) {
-      return QString::fromLatin1(
-          QSortFilterProxyModel::data(index, DirectoryRoles::NativePathRole).toByteArray().toHex());
+    if (role == SelectedRole) {
+      return selected_.contains(QSortFilterProxyModel::data(index, DirectoryRoles::NativePathRole).toByteArray());
     }
     return QSortFilterProxyModel::data(index, role);
   }
   [[nodiscard]] QHash<int, QByteArray> roleNames() const override {
     auto roles = QSortFilterProxyModel::roleNames();
-    roles.insert(NativeIdRole, "nativeId");
+    roles.insert(SelectedRole, "committedSelection");
     return roles;
   }
+  bool updateSelection(const QList<QByteArray>& paths);
   Filter filter;
   bool searching = false;
   QSet<QByteArray> matches;
@@ -38,6 +38,10 @@ class EntryFilter : public QSortFilterProxyModel {
     beginFilterChange();
     endFilterChange(Direction::Rows);
   }
+
+ private:
+  QList<QByteArray> previous_;
+  QSet<QByteArray> selected_;
 
  protected:
   [[nodiscard]] bool filterAcceptsRow(int row, const QModelIndex& parent) const override;
@@ -66,7 +70,6 @@ class Controller : public QObject {
   Q_PROPERTY(QString acceptLabel READ acceptLabel CONSTANT)
   Q_PROPERTY(int cursor READ cursor WRITE setCursor NOTIFY cursorChanged)
   Q_PROPERTY(HolonightFileBrowser::SelectionSession* selection READ selection CONSTANT)
-  Q_PROPERTY(QStringList selectedIds READ selectedIds NOTIFY selectionChanged)
   Q_PROPERTY(QVariantList places READ places CONSTANT)
   Q_PROPERTY(QStringList filterNames READ filterNames CONSTANT)
   Q_PROPERTY(int filterIndex READ filterIndex WRITE setFilterIndex NOTIFY changed)
@@ -104,7 +107,6 @@ class Controller : public QObject {
   [[nodiscard]] QString title() const { return options_.title; }
   [[nodiscard]] QString acceptLabel() const { return options_.accept_label; }
   [[nodiscard]] int cursor() const { return cursor_.index(); }
-  [[nodiscard]] QStringList selectedIds() const;
   [[nodiscard]] QVariantList places() const { return places_; }
   [[nodiscard]] QStringList filterNames() const;
   [[nodiscard]] int filterIndex() const { return filter_index_; }
@@ -139,7 +141,6 @@ class Controller : public QObject {
   void locationChanged();
   void filenameChanged();
   void cursorChanged();
-  void selectionChanged();
   void choicesChanged();
   void hiddenVisibleChanged();
   void completed(uint response, const QVariantMap& results);

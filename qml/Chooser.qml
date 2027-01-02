@@ -337,7 +337,7 @@ HnApplicationWindow {
                                     required property bool isDir
                                     required property bool statFailed
                                     required property string statError
-                                    required property string nativeId
+                                    required property bool committedSelection
                                     required property var iconName
                                     required property real size
                                     required property var modified
@@ -352,7 +352,7 @@ HnApplicationWindow {
                                     modifiedText: modified ? modified.toLocaleString(Qt.locale(), Locale.ShortFormat) : ""
                                     currentItemSelects: false
                                     keyboardCursor: index === root.controller.cursor && listing.activeFocus && listing.HnInputInteraction.keyboardInput
-                                    highlighted: root.controller.selectedIds.indexOf(nativeId) >= 0
+                                    highlighted: entry.committedSelection
                                     fileIconName: typeof iconName === "string" ? iconName : ""
                                     isDirectory: isDir
                                     TapHandler {
@@ -516,7 +516,7 @@ HnApplicationWindow {
                         HnLabel {
                             role: HnTypographyRole.Caption
                             visible: root.controller.multiple
-                            rawText: qsTr("%n selected", "", root.controller.selectedIds.length) + (root.controller.selection.hiddenSelectedCount > 0 ? qsTr(" (%1 hidden)").arg(root.controller.selection.hiddenSelectedCount) : "")
+                            rawText: qsTr("%n selected", "", root.controller.selection.selectedCount) + (root.controller.selection.hiddenSelectedCount > 0 ? qsTr(" (%1 hidden)").arg(root.controller.selection.hiddenSelectedCount) : "")
                         }
                     }
                     Controls.BusyIndicator {

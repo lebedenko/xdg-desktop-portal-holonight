@@ -11,6 +11,18 @@
 #include <fnmatch.h>
 
 namespace Portal {
+bool EntryFilter::updateSelection(const QList<QByteArray>& paths) {
+  // SelectionSession also reports cursor and mode changes. Keep an implicitly shared snapshot.
+  if (previous_ == paths) return false;
+  previous_ = paths;
+  QSet<QByteArray> next(paths.cbegin(), paths.cend());
+  if (selected_ != next) {
+    selected_.swap(next);
+    if (rowCount() > 0) emit dataChanged(index(0, 0), index(rowCount() - 1, 0), {SelectedRole});
+  }
+  return true;
+}
+
 bool EntryFilter::filterAcceptsRow(int row, const QModelIndex& parent) const {
   const auto index = sourceModel()->index(row, 0, parent);
   const bool directory = index.data(DirectoryRoles::IsDirRole).toBool();
@@ -85,10 +97,12 @@ Controller::Controller(Options options, HolonightFileBrowser::ImageRuntimeOption
   connect(&filter_, &QAbstractItemModel::rowsRemoved, this, &Controller::scheduleReconciliation);
   connect(&filter_, &QAbstractItemModel::rowsInserted, this, &Controller::scheduleReconciliation);
   connect(&filter_, &QAbstractItemModel::layoutChanged, this, &Controller::scheduleReconciliation);
-  connect(&filter_, &QAbstractItemModel::dataChanged, this, [this] {
-    ++preview_revision_;
-    scheduleReconciliation();
-  });
+  connect(&filter_, &QAbstractItemModel::dataChanged, this,
+          [this](const QModelIndex&, const QModelIndex&, const QList<int>& roles) {
+            if (roles.size() == 1 && roles.first() == EntryFilter::SelectedRole) return;
+            ++preview_revision_;
+            scheduleReconciliation();
+          });
   if (!options_.filters.isEmpty()) {
     int index = static_cast<int>(options_.filters.indexOf(options_.current_filter));
     setFilterIndex(index < 0 ? 0 : index);
@@ -106,9 +120,10 @@ Controller::Controller(Options options, HolonightFileBrowser::ImageRuntimeOption
     }
   }
   connect(&selection_, &HolonightFileBrowser::SelectionSession::changed, this, [this] {
-    invalidateValidation();
-    emit selectionChanged();
-    emit changed();
+    if (filter_.updateSelection(selection_.selected())) {
+      invalidateValidation();
+      emit changed();
+    }
   });
   initializeLocation();
 }
@@ -194,13 +209,6 @@ void Controller::invalidateValidation() {
   }
   validating_ = false;
   overwrite_pending_ = false;
-}
-QStringList Controller::selectedIds() const {
-  QStringList ids;
-  for (const auto& item : selection_.selected()) {
-    ids.append(QString::fromLatin1(item.toHex()));
-  }
-  return ids;
 }
 QStringList Controller::filterNames() const {
   QStringList names;
@@ -344,7 +352,6 @@ void Controller::navigateTo(const QByteArray& path, bool recordHistory) {
   navigating_ = false;
   emit locationChanged();
   emit queryChanged();
-  emit selectionChanged();
   emit cursorChanged();
   emit changed();
 }
@@ -471,7 +478,6 @@ void Controller::toggle(int row) {
   if (!selectable(row)) {
     return;
   }
-  invalidateValidation();
   if (multiple()) {
     selection_.toggle(row);
   } else if (selection_.isRowSelected(row)) {
@@ -479,7 +485,6 @@ void Controller::toggle(int row) {
   } else {
     selection_.pointer(row);
   }
-  emit selectionChanged();
   emit changed();
 }
 void Controller::search(const QString& query) {
