@@ -15,6 +15,7 @@
     "folderSelectionAndNavigation",
     "fragmentedFiltering",
     "hiddenFilesCanBeRevealedAndOpened",
+    "implicitValidation",
     "initialNativeSaveAndOverwrite",
     "initialWorkCannotReplaceUserNavigation",
     "invalidImportedParent",

@@ -177,6 +177,12 @@ Controller::Controller(Options options, HolonightFileBrowser::ImageRuntimeOption
       notifyState();
     }
   });
+  connect(&validation_, &ValidationCoordinator::aboutToFinish, this, [this] {
+    if (!implicit_target_.isEmpty()) {
+      flushReconciliation();
+      checkImplicitTarget();
+    }
+  });
   connect(&validation_, &ValidationCoordinator::changed, this, &Controller::notifyState);
   connect(&validation_, &ValidationCoordinator::accepted, this, &Controller::finish);
   connect(&validation_, &ValidationCoordinator::failed, this,
@@ -257,7 +263,14 @@ void Controller::stop() {
   preview_->shutdown();
   reader_->shutdown();
 }
+void Controller::checkImplicitTarget() {
+  if (!implicit_target_.isEmpty() && (!selectable(cursor()) || rowPath(cursor()) != implicit_target_)) {
+    invalidateValidation();
+    notifyState();
+  }
+}
 void Controller::invalidateValidation() {
+  implicit_target_.clear();
   validation_error_.clear();
   validation_.invalidate();
 }
@@ -328,6 +341,7 @@ void Controller::reconcileRows() {
   }
   cursor_.reconcile(std::move(ids));
   selection_.restoreCursor(rowPath(cursor()));
+  checkImplicitTarget();
   syncPreview();
   emit cursorChanged();
 }
@@ -335,6 +349,7 @@ void Controller::setCursor(int value) {
   flushReconciliation();
   cursor_.setIndex(value);
   selection_.restoreCursor(rowPath(cursor()));
+  checkImplicitTarget();
   syncPreview();
   emit cursorChanged();
 }
@@ -576,7 +591,8 @@ void Controller::startValidation() {
   } else if (options_.directory) {
     paths.append(folder_);
   } else if (!multiple() && selectable(cursor())) {
-    paths.append(rowPath(cursor()));
+    implicit_target_ = rowPath(cursor());
+    paths.append(implicit_target_);
   }
   validation_error_.clear();
   validation_.start(options_.operation, options_.directory, paths, options_.files);

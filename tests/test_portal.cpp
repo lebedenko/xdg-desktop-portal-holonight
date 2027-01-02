@@ -764,6 +764,7 @@ class PortalTests : public QObject {
     QCOMPARE(save.explanation(), notice);
     const auto folder = QFile::encodeName(temp.path());
     writeFile(joinPath(folder, "gone"));
+    writeFile(joinPath(folder, "other"));
     Controller controller(folderOptions(folder));
     QSignalSpy done(&controller, &Controller::completed);
     QTRY_VERIFY(!controller.busy());
@@ -773,6 +774,8 @@ class PortalTests : public QObject {
     QTRY_VERIFY(!controller.busy());
     QCOMPARE(done.size(), 0);
     QVERIFY(!controller.explanation().isEmpty());
+    controller.setCursor(findRow(controller, "other"));
+    QVERIFY(controller.explanation().isEmpty());
     controller.navigate(temp.path());
     QTRY_VERIFY(!controller.busy());
     QVERIFY(controller.explanation().isEmpty());
@@ -998,6 +1001,83 @@ class PortalTests : public QObject {
     QTRY_VERIFY(!controller.busy());
     QCOMPARE(findRow(controller, "picture"), -1);
     QCOMPARE(controller.query(), "");
+  }
+  // NOLINTNEXTLINE(readability-identifier-naming)
+  void implicitValidation_data() {
+    QTest::addColumn<QString>("change");
+    for (const auto* change : {"move", "filter", "sort", "explicit", "native"}) {
+      QTest::newRow(change) << QString::fromLatin1(change);
+    }
+  }
+  void implicitValidation() {
+    QFETCH(QString, change);
+    QTemporaryDir temp;
+    const auto folder = QFile::encodeName(temp.path());
+    const auto native = change == "native";
+    writeFile(joinPath(folder, native ? QByteArray::fromHex("fe") : QByteArray(".a")));
+    writeFile(joinPath(folder, native ? QByteArray::fromHex("ff") : QByteArray("b")));
+    Controller controller(folderOptions(folder));
+    controller.setHiddenVisible(true);
+    QTRY_VERIFY(!controller.busy());
+    QTRY_COMPARE(controller.entries()->rowCount(), 2);
+    const int row = native ? 0 : findRow(controller, ".a");
+    QVERIFY(row >= 0);
+    const auto first = controller.rowPath(row);
+    const auto second = controller.rowPath(1 - row);
+    QVERIFY(first != second);
+    if (native) {
+      QCOMPARE(QString::fromUtf8(first), QString::fromUtf8(second));
+    }
+    if (change == "explicit") {
+      controller.select(row);
+    } else {
+      controller.setCursor(row);
+    }
+    QSignalSpy done(&controller, &Controller::completed);
+    QSignalSpy busy(&controller, &Controller::busyChanged);
+    auto reached = std::make_shared<QSemaphore>();
+    auto release = std::make_shared<QSemaphore>();
+    auto unblock = qScopeGuard([release] { release->release(); });
+    controller.validation_.after_work_for_test_ = [reached, release] {
+      reached->release();
+      release->acquire();
+    };
+    controller.accept();
+    QSignalSpy finished(controller.validation_.findChild<QFutureWatcherBase*>(), &QFutureWatcherBase::finished);
+    QTRY_COMPARE(reached->available(), 1);
+    QCOMPARE(busy.size(), 1);
+    if (change == "filter") {
+      controller.setHiddenVisible(false);
+      QCOMPARE(controller.entries()->rowCount(), 1);
+    } else if (change == "sort") {
+      controller.filter_.setSortRole(DirectoryRoles::NativePathRole);
+      controller.filter_.sort(0, row == 0 ? Qt::DescendingOrder : Qt::AscendingOrder);
+      controller.flushReconciliation();
+      QCOMPARE(controller.cursor(), 1 - row);
+      QCOMPARE(controller.rowPath(controller.cursor()), first);
+    } else {
+      controller.setCursor(1 - row);
+    }
+    const bool retained = change == "explicit" || change == "sort";
+    if (retained) {
+      QVERIFY(controller.busy());
+    }
+    release->release();
+    QTRY_COMPARE(finished.size(), 1);
+    QCOMPARE(busy.size(), 2);
+    if (!retained) {
+      QCOMPARE(done.size(), 0);
+      QVERIFY(!controller.busy());
+      controller.validation_.after_work_for_test_ = {};
+      controller.setCursor(change == "filter" ? 0 : 1 - row);
+      controller.accept();
+    }
+    QTRY_COMPARE(done.size(), 1);
+    QCOMPARE(done.first()[1].toMap().value("uris").toStringList(), QStringList{localUri(retained ? first : second)});
+    if (native) {
+      QVERIFY(::unlink(first.constData()) == 0);
+      QVERIFY(::unlink(second.constData()) == 0);
+    }
   }
   void staleNavigationAndValidation() {
     QTemporaryDir temp;

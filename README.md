@@ -148,6 +148,8 @@ current file type and hidden-file filters immediately.
 In single-selection mode, clicking an entry or moving with j/k selects it; activating a
 file replaces any previous selection. The accept button uses the selected folder, including
 for SaveFiles, or the current folder if none is selected.
+When Open uses the cursor because no file is selected, changing the target during
+validation cancels that attempt. Press Open again to accept the new target.
 In file mode, Open on an unselected folder browses into it. The visible heading
 identifies the selection mode; Places uses compact shared delegates and scrolls.
 SaveFile focuses its filename. Multi-selection is explicit and survives filtering, while

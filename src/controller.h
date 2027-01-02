@@ -171,6 +171,8 @@ class Controller : public QObject {
   void startValidation();
   void finish(const QList<QByteArray>& paths);
   void invalidateValidation();
+  void checkImplicitTarget();
+  QByteArray implicit_target_;
   PreviewService* preview_;
   HolonightFileBrowser::BreadcrumbAdapter breadcrumbs_;
   Options options_;

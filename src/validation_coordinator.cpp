@@ -39,6 +39,11 @@ void ValidationCoordinator::run(Operation operation, bool directory, const Names
     if (generation != generation_) {
       return;
     }
+    // Pending model reconciliation can invalidate this generation.
+    emit aboutToFinish();
+    if (generation != generation_) {
+      return;
+    }
     active_.reset();
     const auto result = watcher->result();
     if (!result) {
@@ -50,8 +55,13 @@ void ValidationCoordinator::run(Operation operation, bool directory, const Names
     }
     emit changed();
   });
-  watcher->setFuture(QtConcurrent::run(
-      [operation, directory, paths, names, token] { return validate(operation, directory, paths, names, token); }));
+  watcher->setFuture(QtConcurrent::run([operation, directory, paths, names, token, after = after_work_for_test_] {
+    auto result = validate(operation, directory, paths, names, token);
+    if (after) {
+      after();
+    }
+    return result;
+  }));
   emit changed();
 }
 }  // namespace Portal
