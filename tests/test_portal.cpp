@@ -344,6 +344,20 @@ class PortalTests : public QObject {
     QTRY_VERIFY(!bus.interface()->isServiceRegistered(BusName).value());
   }
   void wireTypes() {
+    const Filters filters{{"Text", {{0, "*.txt"}, {1, "text/*"}}}};
+    const Choices choices{{"mode", "Mode", {{"a", "First"}}, "a"}};
+    const auto decoded = decodeOptions(Operation::Open, {}, {},
+                                       {{"modal", "false"},
+                                        {"multiple", 1},
+                                        {"unknown", 17},
+                                        {"accept_label", 42},
+                                        {"filters", QVariant::fromValue(filters)},
+                                        {"choices", QVariant::fromValue(choices)}});
+    QVERIFY(!decoded.modal);
+    QVERIFY(decoded.multiple);
+    QCOMPARE(decoded.accept_label, "42");
+    QCOMPARE(decoded.filters, filters);
+    QCOMPARE(decoded.choices.first().values, choices.first().values);
     QCOMPARE(QByteArray(QDBusMetaType::typeToSignature(QMetaType::fromType<Filters>())), "a(sa(us))");
     QCOMPARE(QByteArray(QDBusMetaType::typeToSignature(QMetaType::fromType<Choices>())), "a(ssa(ss)s)");
     QCOMPARE(QByteArray(QDBusMetaType::typeToSignature(QMetaType::fromType<Pairs>())), "a(ss)");
@@ -697,6 +711,20 @@ class PortalTests : public QObject {
     QCOMPARE(fallback.location(), QDir::homePath());
     QVERIFY(!fallback.explanation().isEmpty());
     QTemporaryDir temp;
+    fallback.navigate("relative");
+    QCOMPARE(fallback.explanation(), "Enter an absolute local path.");
+    fallback.navigate(temp.path());
+    QTRY_VERIFY(!fallback.busy());
+    QVERIFY(fallback.explanation().isEmpty());
+    options.operation = Operation::Save;
+    Controller save(options);
+    QTRY_VERIFY(!save.busy());
+    const auto notice = save.explanation();
+    save.setFilename("bad/name");
+    save.accept();
+    QVERIFY(save.explanation() != notice);
+    save.setFilename("valid");
+    QCOMPARE(save.explanation(), notice);
     const auto folder = QFile::encodeName(temp.path());
     writeFile(joinPath(folder, "gone"));
     Controller controller(folderOptions(folder));
@@ -708,6 +736,9 @@ class PortalTests : public QObject {
     QTRY_VERIFY(!controller.busy());
     QCOMPARE(done.size(), 0);
     QVERIFY(!controller.explanation().isEmpty());
+    controller.navigate(temp.path());
+    QTRY_VERIFY(!controller.busy());
+    QVERIFY(controller.explanation().isEmpty());
   }
   void initialWorkCannotReplaceUserNavigation() {
     QTemporaryDir initial;

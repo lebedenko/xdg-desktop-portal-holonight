@@ -60,8 +60,8 @@ Controller::Controller(Options options, HolonightFileBrowser::ImageRuntimeOption
     if (stopped_) {
       return;
     }
-    if (!reader_->directoryError().isEmpty()) {
-      explanation_ = reader_->directoryError();
+    if (!reader_->scanning()) {
+      directory_error_ = reader_->directoryError();
     }
     search_.directoryChanged();
     ++preview_revision_;
@@ -133,8 +133,9 @@ void Controller::initializeLocation() {
               emit filenameChanged();
             }
             if (result.first.isEmpty()) {
-              explanation_ = "The suggested location is unavailable; showing Home.";
               navigateNative(QFile::encodeName(QDir::homePath()));
+              initial_notice_ = "The suggested location is unavailable; showing Home.";
+              emit changed();
             } else {
               navigateNative(result.first);
             }
@@ -186,6 +187,7 @@ void Controller::stop() {
   reader_->shutdown();
 }
 void Controller::invalidateValidation() {
+  validation_error_.clear();
   ++validation_generation_;
   if (validation_cancel_) {
     validation_cancel_->store(true);
@@ -312,8 +314,12 @@ void Controller::goForward() {
 }
 void Controller::navigateNative(const QByteArray& path) { navigateTo(path, true); }
 void Controller::navigateTo(const QByteArray& path, bool recordHistory) {
-  if (stopped_ || !absolutePath(path)) {
-    explanation_ = "Enter an absolute local path.";
+  if (stopped_) return;
+  initial_notice_.clear();
+  directory_error_.clear();
+  invalidateValidation();
+  if (!absolutePath(path)) {
+    directory_error_ = "Enter an absolute local path.";
     emit changed();
     return;
   }
@@ -326,7 +332,6 @@ void Controller::navigateTo(const QByteArray& path, bool recordHistory) {
   reconciliation_.stop();
   directory_dirty_ = false;
   preview_->clear();
-  invalidateValidation();
   initializing_ = false;
   folder_ = path;
   breadcrumbs_.setPath(folder_);
@@ -498,7 +503,7 @@ void Controller::startValidation(bool overwriteConfirmed) {
   QList<QByteArray> paths;
   if (save()) {
     if (!validName(filename_)) {
-      explanation_ = "Enter a filename without path separators.";
+      validation_error_ = "Enter a filename without path separators.";
       emit changed();
       return;
     }
@@ -526,7 +531,7 @@ void Controller::startValidation(bool overwriteConfirmed) {
     }
     validating_ = false;
     if (!result.error.isEmpty()) {
-      explanation_ = result.error;
+      validation_error_ = result.error;
     } else if (result.overwrite && !overwriteConfirmed) {
       overwrite_pending_ = true;
     } else {

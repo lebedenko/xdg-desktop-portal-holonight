@@ -86,7 +86,10 @@ class Controller : public QObject {
   [[nodiscard]] QString query() const { return query_; }
   [[nodiscard]] QString location() const { return QString::fromUtf8(folder_); }
   [[nodiscard]] QString filename() const { return QString::fromUtf8(filename_); }
-  [[nodiscard]] QString explanation() const { return explanation_; }
+  [[nodiscard]] QString explanation() const {
+    if (!validation_error_.isEmpty()) return validation_error_;
+    return directory_error_.isEmpty() ? initial_notice_ : directory_error_;
+  }
   [[nodiscard]] bool busy() const { return validating_ || initializing_ || reader_->scanning(); }
   [[nodiscard]] bool overwritePending() const { return overwrite_pending_; }
   [[nodiscard]] bool canGoBack() const { return history_index_ > 0; }
@@ -164,7 +167,9 @@ class Controller : public QObject {
   QByteArray filename_;
   HolonightFileBrowser::SelectionSession selection_;
   QVariantList places_;
-  QString explanation_;
+  QString initial_notice_;
+  QString directory_error_;
+  QString validation_error_;
   QString query_;
   Holonight::NavigationCursor cursor_;
   void scheduleReconciliation();
