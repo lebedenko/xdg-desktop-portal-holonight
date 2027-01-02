@@ -94,6 +94,8 @@ AppChooser::AppChooser(const QStringList& choices, const QVariantMap& options,
     }
   }
   details_["iconName"] = fileIcon(type, name);
+  deadline_.setSingleShot(true);
+  connect(&deadline_, &QTimer::timeout, this, [this] { finish(pending_.generation, {}); });
   resolve(choices, true);
   loadFile(uri);
 }
@@ -101,10 +103,11 @@ AppChooser::AppChooser(const QStringList& choices, const QVariantMap& options,
 AppChooser::~AppChooser() { stop(); }
 
 void AppChooser::stop() {
-  if (stopped_) {
+  if (state_ == State::Stopped) {
     return;
   }
-  stopped_ = true;
+  discardAttempt();
+  state_ = State::Stopped;
   preview_->clear();
   connect(preview_, &PreviewService::shutdownFinished, preview_, &QObject::deleteLater);
   preview_->shutdown();
@@ -123,7 +126,7 @@ void AppChooser::loadFile(const QString& uri) {
   connect(watcher, &QFutureWatcher<FileInfo>::finished, this, [this, watcher] {
     const auto info = watcher->result();
     watcher->deleteLater();
-    if (stopped_ || info.path.isEmpty()) {
+    if (state_ == State::Stopped || info.path.isEmpty()) {
       return;
     }
     const auto separator = info.path.lastIndexOf('/');
@@ -146,7 +149,7 @@ void AppChooser::loadFile(const QString& uri) {
 }
 
 void AppChooser::update(const QStringList& choices) {
-  if (!stopped_) {
+  if (state_ != State::Stopped) {
     resolve(choices, false);
   }
 }
@@ -234,14 +237,19 @@ void AppChooser::refresh() {
       rows_.append(item);
     }
   }
+  if (state_ == State::Activating && std::ranges::none_of(rows_, [this](const auto& item) {
+        return item.toMap().value("appId").toString() == pending_.id;
+      })) {
+    discardAttempt();
+  }
   emit rowsChanged();
   emit selectionChanged();
 }
 
 bool AppChooser::canOpen() const {
-  return !stopped_ && !activating_ && !selected_.isEmpty() && std::ranges::any_of(rows_, [this](const auto& item) {
-    return item.toMap().value("appId").toString() == selected_;
-  });
+  return state_ == State::Idle && !selected_.isEmpty() && std::ranges::any_of(rows_, [this](const auto& item) {
+           return item.toMap().value("appId").toString() == selected_;
+         });
 }
 
 bool AppChooser::canPersist() const {
@@ -252,7 +260,7 @@ bool AppChooser::canPersist() const {
 }
 
 void AppChooser::select(const QString& appId) {
-  if (stopped_ || activating_ || appId == selected_ || appId.isEmpty()) {
+  if (state_ != State::Idle || appId == selected_ || appId.isEmpty()) {
     return;
   }
   for (const auto& item : rows_) {
@@ -269,7 +277,30 @@ void AppChooser::open(bool persist) {
   if (!canOpen()) {
     return;
   }
-  if (persist) {
+  state_ = State::Activating;
+  pending_ = {selected_, persist, ++generation_};
+  deadline_.start(400);
+  emit selectionChanged();
+  emit activationRequested(generation_);
+}
+
+void AppChooser::discardAttempt() {
+  deadline_.stop();
+  pending_ = {};
+  state_ = State::Idle;
+}
+
+void AppChooser::finish(quint64 generation, const QString& token) {
+  if (state_ != State::Activating || generation != pending_.generation) {
+    return;
+  }
+  const auto attempt = pending_;
+  discardAttempt();
+  if (selected_ != attempt.id || !canOpen()) {
+    emit selectionChanged();
+    return;
+  }
+  if (attempt.persist) {
     const auto app = application(selected_);
     GError* failure = nullptr;
     if (!canPersist() || !app ||
@@ -281,21 +312,6 @@ void AppChooser::open(bool persist) {
       return;
     }
   }
-  activating_ = true;
-  emit selectionChanged();
-  QTimer::singleShot(400, this, [this] { finish({}); });
-  emit activationRequested();
-}
-
-void AppChooser::finish(const QString& token) {
-  if (stopped_ || !activating_) {
-    return;
-  }
-  activating_ = false;
-  if (!canOpen()) {
-    emit selectionChanged();
-    return;
-  }
   QVariantMap result{{"choice", selected_}};
   if (!token.isEmpty()) {
     result["activation_token"] = token;
@@ -305,7 +321,7 @@ void AppChooser::finish(const QString& token) {
 }
 
 void AppChooser::cancel() {
-  if (!stopped_) {
+  if (state_ != State::Stopped) {
     stop();
     emit completed(1, {});
   }

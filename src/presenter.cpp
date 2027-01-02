@@ -33,9 +33,19 @@ bool QmlPresenter::show(AppChooser* chooser, const Options& options) {
     return false;
   }
   auto* window = windows_.value(chooser);
-  connect(chooser, &AppChooser::activationRequested, window, [window, chooser] {
-    if (!requestActivationToken(window, chooser, [chooser](const QString& token) { chooser->finish(token); })) {
-      chooser->finish({});
+  auto outstanding = std::make_shared<bool>(false);
+  connect(chooser, &AppChooser::activationRequested, window, [window, chooser, outstanding](quint64 generation) {
+    if (*outstanding) {
+      chooser->finish(generation, {});
+      return;
+    }
+    *outstanding = true;
+    if (!requestActivationToken(window, chooser, [chooser, outstanding, generation](const QString& token) {
+          *outstanding = false;
+          chooser->finish(generation, token);
+        })) {
+      *outstanding = false;
+      chooser->finish(generation, {});
     }
   });
   return true;

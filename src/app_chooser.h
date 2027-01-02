@@ -1,5 +1,6 @@
 #pragma once
 #include <QSet>
+#include <QTimer>
 #include <QVariantMap>
 #include <QtQml/qqmlregistration.h>
 
@@ -37,12 +38,12 @@ class AppChooser : public QObject {
   Q_INVOKABLE void select(const QString& appId);
   Q_INVOKABLE void open(bool persist);
   Q_INVOKABLE void cancel();
-  void finish(const QString& token);
+  void finish(quint64 generation, const QString& token);
  signals:
   void rowsChanged();
   void selectionChanged();
   void detailsChanged();
-  void activationRequested();
+  void activationRequested(quint64 generation);
   void completed(uint response, const QVariantMap& results);
 
  private:
@@ -60,7 +61,16 @@ class AppChooser : public QObject {
   QString last_choice_;
   QString content_type_;
   int group_ = 0;
-  bool stopped_ = false;
-  bool activating_ = false;
+  enum class State : std::uint8_t { Idle, Activating, Stopped };
+  State state_ = State::Idle;
+  struct Attempt {
+    QString id;
+    bool persist = false;
+    quint64 generation = 0;
+  };
+  Attempt pending_;
+  quint64 generation_ = 0;
+  QTimer deadline_;
+  void discardAttempt();
 };
 }  // namespace Portal
