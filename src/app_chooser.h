@@ -61,6 +61,7 @@ class AppChooser : public QObject {
   std::function<void()> before_discovery_;
   std::shared_ptr<std::atomic_bool> discovery_cancel_;
   quint64 discovery_generation_ = 0;
+  bool initial_selection_pending_ = true;
   std::optional<QStringList> replacement_;
   std::optional<QString> deferred_token_;
   void loadFile(const QString& uri);

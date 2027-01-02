@@ -79,6 +79,11 @@ A file manager using the OpenURI portal with `ask=true` can then show HoloNightâ
 Open With dialog. The portal broker supplies the applications and launches the
 choice. File managers with a built-in chooser control their own Open With action.
 
+When the choices first appear, Open With selects the last choice supplied by the
+broker if available, then the current default for the file type, then the first
+listed application. If a later update removes the selection, choose another
+application before opening.
+
 The info panel shows an image preview when available. Otherwise, it fits the
 fileâ€™s themed icon into the preview area, using the supplied MIME type first
 and then the filename. If the theme has no matching icon, the panel uses the

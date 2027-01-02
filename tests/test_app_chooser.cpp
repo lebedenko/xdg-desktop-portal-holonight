@@ -170,7 +170,7 @@ class AppChooserTests : public QObject {
     QVERIFY(broker.registerService(Broker));
     const auto other = QDBusConnection::sessionBus();
     QDBusPendingReply<uint, QVariantMap> first(choose(broker, "/test/one"));
-    QTRY_COMPARE(presenter.dialogs.size(), 1);
+    QTRY_VERIFY(presenter.dialogs.size() == 1 && presenter.dialogs.first()->canOpen());
     QVERIFY(presenter.options.modal);
     QCOMPARE(presenter.options.parent, "wayland:test");
     QDBusPendingReply<uint, QVariantMap> second(choose(broker, "/test/two", {{"modal", false}}));
@@ -183,10 +183,11 @@ class AppChooserTests : public QObject {
     auto deniedUpdate = call(other, "UpdateChoices", update);
     QTRY_VERIFY(deniedUpdate.isFinished());
     QCOMPARE(deniedUpdate.error().type(), QDBusError::AccessDenied);
+    auto* dialog = presenter.dialogs.first();
+    QVERIFY(dialog->selected() != "viewer.desktop");
     auto changed = call(broker, "UpdateChoices", update);
     QTRY_VERIFY(changed.isFinished());
     QVERIFY(!changed.isError());
-    auto* dialog = presenter.dialogs.first();
     QVERIFY(dialog->selected().isEmpty());
     QTRY_COMPARE(dialog->visibleCount(), 1);
     dialog->select("viewer.desktop");
@@ -219,6 +220,58 @@ class AppChooserTests : public QObject {
     QDBusConnection::disconnectFromBus("app-broker");
   }
 
+  void earlyUpdates_data() {
+    QTest::addColumn<QStringList>("latest");
+    QTest::addColumn<QString>("last");
+    QTest::addColumn<QString>("expected");
+    QTest::newRow("default") << offered << QString{} << QString("editor");
+    QTest::newRow("last") << offered << QString("viewer.desktop") << QString("viewer.desktop");
+    QTest::newRow("grouped") << QStringList{"missing", "viewer.desktop"} << QString("editor")
+                             << QString("viewer.desktop");
+    QTest::newRow("empty") << QStringList{} << QString("editor") << QString{};
+  }
+
+  void earlyUpdates() {
+    QFETCH(QStringList, latest);
+    QFETCH(QString, last);
+    QFETCH(QString, expected);
+    auto options = mime;
+    options.insert("last_choice", last);
+    auto release = std::make_shared<QSemaphore>();
+    auto unblock = qScopeGuard([release] { release->release(2); });
+    AppChooser early(offered, options, {}, [release] { release->acquire(); });
+    QSignalSpy rows(&early, &AppChooser::rowsChanged);
+    if (!last.isEmpty()) {
+      early.update({"obsolete"});
+    }
+    early.update(latest);
+    QVERIFY(!early.canOpen());
+    release->release(2);
+    QTRY_COMPARE(rows.size(), 1);
+    QCOMPARE(early.selected(), expected);
+    QCOMPARE(early.canOpen(), !expected.isEmpty());
+
+    AppChooser late(latest, options, {});
+    QSignalSpy committed(&late, &AppChooser::rowsChanged);
+    QTRY_COMPARE(committed.size(), 1);
+    late.update(latest);
+    QTRY_COMPARE(committed.size(), 2);
+    QCOMPARE(late.selected(), early.selected());
+    QCOMPARE(late.canOpen(), early.canOpen());
+
+    early.filter("missing", 0);
+    QCOMPARE(early.selected(), expected);
+    QVERIFY(!early.canOpen());
+    early.filter({}, 0);
+    QCOMPARE(early.canOpen(), !expected.isEmpty());
+    rows.clear();
+    early.update({"replacement"});
+    release->release();
+    QTRY_COMPARE(rows.size(), 1);
+    QVERIFY(early.selected().isEmpty());
+    QVERIFY(!early.canOpen());
+  }
+
   void delayedDiscovery() {
     RecordingPresenter presenter;
     Backend backend(QDBusConnection::sessionBus(), &presenter);
@@ -244,15 +297,18 @@ class AppChooserTests : public QObject {
     release->release();
     QTRY_COMPARE(started->load(), 2);
     QCOMPARE(updates.size(), 0);
+    QVERIFY(chooser.selected().isEmpty());
     release->release();
     QTRY_COMPARE(updates.size(), 1);
     QCOMPARE(chooser.visibleCount(), 1);
+    QCOMPARE(chooser.selected(), "latest");
     QCOMPARE(chooser.applications()->index(0, 0).data(ApplicationListModel::AppId).toString(), "latest");
     {
       AppChooser cancelled(offered, mime, {}, gate);
       QSignalSpy replies(&cancelled, &AppChooser::completed);
       QTRY_COMPARE(started->load(), 3);
       cancelled.cancel();
+      QVERIFY(cancelled.selected().isEmpty());
       QCOMPARE(replies.size(), 1);
       QCOMPARE(replies.first().first().toUInt(), 1U);
     }

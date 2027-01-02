@@ -260,7 +260,8 @@ void AppChooser::resolve(const QStringList& choices) {
       return;
     }
     auto result = watcher->result();
-    if (generation == 0) {
+    if (initial_selection_pending_) {
+      initial_selection_pending_ = false;
       selected_ = result.initial;
     }
     if (result.handler.isEmpty()) {
