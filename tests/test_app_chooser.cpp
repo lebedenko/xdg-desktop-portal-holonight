@@ -13,6 +13,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QScopeGuard>
+#include <QSemaphore>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -187,6 +188,7 @@ class AppChooserTests : public QObject {
     QVERIFY(!changed.isError());
     auto* dialog = presenter.dialogs.first();
     QVERIFY(dialog->selected().isEmpty());
+    QTRY_COMPARE(dialog->visibleCount(), 1);
     dialog->select("viewer.desktop");
     dialog->open(false);
     dialog->finish(1, "new-token");
@@ -217,6 +219,46 @@ class AppChooserTests : public QObject {
     QDBusConnection::disconnectFromBus("app-broker");
   }
 
+  void delayedDiscovery() {
+    RecordingPresenter presenter;
+    Backend backend(QDBusConnection::sessionBus(), &presenter);
+    QVERIFY(backend.start());
+    auto started = std::make_shared<std::atomic_int>(0);
+    auto release = std::make_shared<QSemaphore>();
+    auto unblock = qScopeGuard([release] { release->release(3); });
+    const auto gate = [started, release] {
+      ++*started;
+      release->acquire();
+    };
+    AppChooser chooser(offered, mime, {}, gate);
+    QSignalSpy updates(&chooser, &AppChooser::rowsChanged);
+    QTRY_COMPARE(started->load(), 1);
+    chooser.update({"obsolete"});
+    chooser.update({"latest"});
+    QVERIFY(!chooser.canOpen());
+    auto settings =
+        call(QDBusConnection::sessionBus(), "ReadAll", {QStringList{"*"}}, "org.freedesktop.impl.portal.Settings");
+    QTRY_VERIFY(settings.isFinished());
+    QVERIFY(!settings.isError());
+    QCOMPARE(started->load(), 1);
+    release->release();
+    QTRY_COMPARE(started->load(), 2);
+    QCOMPARE(updates.size(), 0);
+    release->release();
+    QTRY_COMPARE(updates.size(), 1);
+    QCOMPARE(chooser.visibleCount(), 1);
+    QCOMPARE(chooser.applications()->index(0, 0).data(ApplicationListModel::AppId).toString(), "latest");
+    {
+      AppChooser cancelled(offered, mime, {}, gate);
+      QSignalSpy replies(&cancelled, &AppChooser::completed);
+      QTRY_COMPARE(started->load(), 3);
+      cancelled.cancel();
+      QCOMPARE(replies.size(), 1);
+      QCOMPARE(replies.first().first().toUInt(), 1U);
+    }
+    release->release();
+  }
+
   void applicationModel() {
     ApplicationListModel model;
     QAbstractItemModelTester tester(&model);
@@ -240,7 +282,7 @@ class AppChooserTests : public QObject {
 
   void groupingAndSearch() {
     AppChooser chooser(offered, mime, {});
-    QCOMPARE(chooser.visibleCount(), 3);
+    QTRY_COMPARE(chooser.visibleCount(), 3);
     QCOMPARE(chooser.selected(), "editor");
     QVERIFY(chooser.applications()->index(0, 0).data(ApplicationListModel::IsDefault).toBool());
     QVERIFY(chooser.canPersist());
@@ -260,7 +302,7 @@ class AppChooserTests : public QObject {
     chooser.select("editor");
     QVERIFY(!chooser.canOpen());
     AppChooser last(offered, {{"last_choice", "viewer.desktop"}, {"content_type", "x-scheme-handler/https"}}, {});
-    QCOMPARE(last.selected(), "viewer.desktop");
+    QTRY_COMPARE(last.selected(), "viewer.desktop");
     QVERIFY(!last.canPersist());
   }
 
@@ -559,14 +601,17 @@ class AppChooserTests : public QObject {
     const auto before = defaults.readAll();
     defaults.close();
     AppChooser cancel(offered, mime, {});
+    QTRY_VERIFY(cancel.canOpen());
     cancel.select("viewer.desktop");
     cancel.open(true);
     cancel.cancel();
     cancel.finish(1, {});
     AppChooser removed(offered, mime, {});
+    QTRY_VERIFY(removed.canOpen());
     removed.select("viewer.desktop");
     removed.open(true);
     removed.update({"editor"});
+    QTRY_COMPARE(removed.visibleCount(), 1);
     removed.select("editor");
     QSignalSpy replies(&removed, &AppChooser::completed);
     removed.open(false);
@@ -578,6 +623,7 @@ class AppChooserTests : public QObject {
     QCOMPARE(defaults.readAll(), before);
     defaults.close();
     AppChooser chooser(offered, mime, {});
+    QTRY_VERIFY(chooser.canOpen());
     chooser.select("viewer.desktop");
     QVERIFY(defaults.rename(path + ".backup"));
     QVERIFY(QDir().mkdir(path));
@@ -587,6 +633,7 @@ class AppChooserTests : public QObject {
     QVERIFY(!chooser.error().isEmpty());
     AppChooser once(offered, mime, {});
     QSignalSpy oneTime(&once, &AppChooser::completed);
+    QTRY_VERIFY(once.canOpen());
     once.open(true);
     once.finish(1, {});
     QVERIFY(!once.error().isEmpty());
@@ -603,7 +650,7 @@ class AppChooserTests : public QObject {
     const auto saved = defaults.readAll();
     QVERIFY2(saved.contains("text/plain=viewer.desktop"), saved.constData());
     AppChooser reopened(offered, mime, {});
-    QCOMPARE(reopened.selected(), "viewer.desktop");
+    QTRY_COMPARE(reopened.selected(), "viewer.desktop");
   }
 };
 

@@ -7,7 +7,10 @@ Standalone Qt Quick backend for `org.freedesktop.impl.portal.FileChooser`,
 Implements OpenFile, SaveFile, SaveFiles and independently cancellable Request objects.
 Settings reads and watches the canonical appearance document through installed
 `Holonight::AppearanceReader`, without the shell. Only changed projected values
-emit notifications; invalid updates retain the last valid appearance.
+emit notifications. Invalid updates retain the last valid appearance.
+Settings reports version 1. ReadAll accepts exact namespaces and trailing
+wildcards such as `org.freedesktop.*`. An empty list or empty selector returns
+all supported namespaces.
 
 Requires C++23, Qt >= 6.11 (including matching GuiPrivate development headers),
 gio-unix-2.0, wayland-client, wayland-protocols, wayland-scanner and installed HoloNight packages:
@@ -83,8 +86,9 @@ bundled generic file glyph in the theme’s secondary text color.
 
 Use Ctrl+F to search, Down to enter the list, arrows to move the keyboard cursor,
 Space to select and Enter to open. Double-click opens a row. Escape cancels.
-The checkbox starts unchecked. Checking **Always use this application** writes
-the default for the file type through GIO in the current user’s desktop settings.
+The checkbox starts unchecked. With **Always use this application** checked,
+the chooser saves the default through GIO when it completes the Open request.
+Cancelling while activation is pending leaves the association unchanged.
 This affects other applications that use the same associations. If saving fails,
 retry or uncheck the box to open once.
 

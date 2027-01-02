@@ -1,12 +1,14 @@
 #pragma once
 #include "application_list_model.h"
 
-#include <QSet>
 #include <QTimer>
 #include <QVariantMap>
 #include <QtQml/qqmlregistration.h>
 
 #include <HolonightFileBrowser/preview/preview_service.h>
+#include <atomic>
+#include <functional>
+#include <optional>
 
 namespace Portal {
 class AppChooser : public QObject {
@@ -23,7 +25,8 @@ class AppChooser : public QObject {
   Q_PROPERTY(QVariantMap details READ details NOTIFY detailsChanged)
   Q_PROPERTY(PreviewService* preview READ preview CONSTANT)
  public:
-  AppChooser(const QStringList& choices, const QVariantMap& options, HolonightFileBrowser::ImageRuntimeOptions runtime);
+  AppChooser(const QStringList& choices, const QVariantMap& options, HolonightFileBrowser::ImageRuntimeOptions runtime,
+             std::function<void()> beforeDiscovery = {});
   ~AppChooser() override;
   AppChooser(const AppChooser&) = delete;
   AppChooser& operator=(const AppChooser&) = delete;
@@ -54,8 +57,12 @@ class AppChooser : public QObject {
   void completed(uint response, const QVariantMap& results);
 
  private:
-  QString defaultHandler(QSet<QString>& recommended);
-  void resolve(const QStringList& choices, bool initial);
+  void resolve(const QStringList& choices);
+  std::function<void()> before_discovery_;
+  std::shared_ptr<std::atomic_bool> discovery_cancel_;
+  quint64 discovery_generation_ = 0;
+  std::optional<QStringList> replacement_;
+  std::optional<QString> deferred_token_;
   void loadFile(const QString& uri);
   void refresh();
   PreviewService* preview_;
