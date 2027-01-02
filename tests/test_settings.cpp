@@ -28,8 +28,9 @@ class NoPresenter : public Presenter {
   bool show(Controller* /*controller*/, const Options& /*options*/) override { return false; }
   void close(Controller* /*controller*/) override {}
 };
-QDBusMessage settingsCall(const QString& method, const QVariantList& arguments) {
-  auto message = QDBusMessage::createMethodCall(BusName, DesktopPath, "org.freedesktop.impl.portal.Settings", method);
+QDBusMessage settingsCall(const QString& method, const QVariantList& arguments,
+                          const QString& interface = "org.freedesktop.impl.portal.Settings") {
+  auto message = QDBusMessage::createMethodCall(BusName, DesktopPath, interface, method);
   message.setArguments(arguments);
   auto pending = QDBusConnection::sessionBus().asyncCall(message);
   QDBusPendingCallWatcher watcher(pending);
@@ -155,6 +156,38 @@ class SettingsTests : public QObject {
     NoPresenter presenter;
     Backend backend(QDBusConnection::sessionBus(), &presenter);
     QVERIFY(backend.start());
+    SettingsPortalBackend direct({});
+    for (const auto& patterns : QList<QStringList>{{},
+                                                   {""},
+                                                   {"*"},
+                                                   {"org.*"},
+                                                   {"org.freedesktop.*"},
+                                                   {AppearanceNs},
+                                                   {"other", "org.*"},
+                                                   {"other"},
+                                                   {"org.*.*"},
+                                                   {"org**"},
+                                                   {"*appearance"}}) {
+      const bool matches = patterns.isEmpty() || patterns.size() == 2 ||
+                           QStringList{"", "*", "org.*", "org.freedesktop.*", AppearanceNs}.contains(patterns.first());
+      QCOMPARE(direct.ReadAll(patterns).contains(AppearanceNs), matches);
+      const auto reply = settingsCall("ReadAll", {patterns});
+      QCOMPARE(reply.signature(), "a{sa{sv}}");
+      QCOMPARE((decode<QMap<QString, QVariantMap>>(reply.arguments().first()).contains(AppearanceNs)), matches);
+    }
+    const QString interface = "org.freedesktop.impl.portal.Settings";
+    const QString properties = "org.freedesktop.DBus.Properties";
+    const auto version = settingsCall("Get", {interface, "version"}, properties);
+    QCOMPARE(version.arguments().value(0).value<QDBusVariant>().variant(), QVariant(1U));
+    const auto values = settingsCall("GetAll", {interface}, properties);
+    QCOMPARE(decode<QVariantMap>(values.arguments().value(0)).value("version"), QVariant(1U));
+    const auto set = settingsCall("Set", {interface, "version", QVariant::fromValue(QDBusVariant(2U))}, properties);
+    QCOMPARE(QDBusError(set).type(), QDBusError::PropertyReadOnly);
+    const auto xml =
+        settingsCall("Introspect", {}, "org.freedesktop.DBus.Introspectable").arguments().value(0).toString();
+    QVERIFY(xml.section(interface, 1)
+                .section("</interface>", 0, 0)
+                .contains(R"(<property name="version" type="u" access="read"/>)"));
     const auto all = settingsCall("ReadAll", {QStringList{}});
     QCOMPARE(all.signature(), "a{sa{sv}}");
     const auto appearance = decode<QMap<QString, QVariantMap>>(all.arguments()[0]).value(AppearanceNs);

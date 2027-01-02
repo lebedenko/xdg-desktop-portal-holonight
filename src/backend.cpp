@@ -153,6 +153,7 @@ QString Backend::introspect(const QString& /*path*/) const {
             .arg(method);
   }
   xml += R"(</interface><interface name="org.freedesktop.impl.portal.Settings">
+    <property name="version" type="u" access="read"/>
     <method name="Read"><arg type="s" direction="in"/><arg type="s" direction="in"/>
     <arg type="v" direction="out"/></method>
     <method name="ReadAll"><arg type="as" direction="in"/><arg type="a{sa{sv}}" direction="out"/></method>
@@ -177,6 +178,25 @@ QString Backend::introspect(const QString& /*path*/) const {
     </method></interface>)";
   return xml;
 }
+namespace {
+bool versionProperties(uint version, const QDBusMessage& message, const QDBusConnection& connection) {
+  const auto args = message.arguments();
+  if (message.member() == "GetAll" && message.signature() == "s") {
+    return connection.send(message.createReply(QVariant::fromValue(QVariantMap{{"version", version}})));
+  }
+  if (message.member() == "Get" && message.signature() == "ss") {
+    if (args[1].toString() != "version") {
+      return connection.send(message.createErrorReply(QDBusError::UnknownProperty, "Unknown portal property."));
+    }
+    return connection.send(message.createReply(QVariant::fromValue(QDBusVariant(version))));
+  }
+  if (message.member() == "Set" && message.signature() == "ssv") {
+    return connection.send(message.createErrorReply(QDBusError::PropertyReadOnly, "portal properties are read-only."));
+  }
+  return connection.send(message.createErrorReply(QDBusError::InvalidArgs, "Invalid portal property arguments."));
+}
+}  // namespace
+
 bool Backend::handleMessage(const QDBusMessage& message, const QDBusConnection& connection) {
 #ifdef HOLONIGHT_PORTAL_SCREENSHOT
 #ifdef HOLONIGHT_PORTAL_ACCESS
@@ -201,8 +221,16 @@ bool Backend::handleMessage(const QDBusMessage& message, const QDBusConnection& 
   if (message.interface() == "org.freedesktop.impl.portal.Settings") {
     return settings_.handleMessage(message, connection);
   }
-  if (message.interface() == AppInterface || (message.interface() == "org.freedesktop.DBus.Properties" &&
-                                              message.arguments().value(0).toString() == AppInterface)) {
+  if (message.interface() == "org.freedesktop.DBus.Properties") {
+    const auto interface = message.arguments().value(0).toString();
+    if (interface == AppInterface) {
+      return versionProperties(2U, message, connection);
+    }
+    if (interface == "org.freedesktop.impl.portal.Settings") {
+      return versionProperties(1U, message, connection);
+    }
+  }
+  if (message.interface() == AppInterface) {
     return handleAppChooser(message, connection);
   }
   if (message.interface() != "org.freedesktop.impl.portal.FileChooser") {
@@ -247,34 +275,11 @@ bool Backend::registerRequest(Request* request) {
   return true;
 }
 
-namespace {
-bool appProperties(const QDBusMessage& message, const QDBusConnection& connection) {
-  const auto args = message.arguments();
-  if (message.member() == "GetAll" && message.signature() == "s") {
-    return connection.send(message.createReply(QVariant::fromValue(QVariantMap{{"version", 2U}})));
-  }
-  if (message.member() == "Get" && message.signature() == "ss") {
-    if (args[1].toString() != "version") {
-      return connection.send(message.createErrorReply(QDBusError::UnknownProperty, "Unknown AppChooser property."));
-    }
-    return connection.send(message.createReply(QVariant::fromValue(QDBusVariant(2U))));
-  }
-  if (message.member() == "Set" && message.signature() == "ssv") {
-    return connection.send(
-        message.createErrorReply(QDBusError::PropertyReadOnly, "AppChooser properties are read-only."));
-  }
-  return connection.send(message.createErrorReply(QDBusError::InvalidArgs, "Invalid AppChooser property arguments."));
-}
-}  // namespace
-
 bool Backend::handleAppChooser(const QDBusMessage& message, const QDBusConnection& connection) {
   const auto args = message.arguments();
   const auto invalid = [&] {
     return connection.send(message.createErrorReply(QDBusError::InvalidArgs, "Invalid AppChooser arguments."));
   };
-  if (message.interface() != AppInterface) {
-    return appProperties(message, connection);
-  }
   const bool update = message.member() == "UpdateChoices";
   if (!update && message.member() != "ChooseApplication") {
     return false;

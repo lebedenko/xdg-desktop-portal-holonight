@@ -62,7 +62,11 @@ QDBusVariant SettingsPortalBackend::Read(const QString& portal_namespace, const 
 
 QMap<QString, QVariantMap> SettingsPortalBackend::ReadAll(const QStringList& namespaces) const {
   QMap<QString, QVariantMap> result;
-  if (namespaces.isEmpty() || namespaces.contains(QLatin1String(kAppearanceNs))) {
+  if (namespaces.isEmpty() || std::ranges::any_of(namespaces, [](const QString& pattern) {
+        const QLatin1String name(kAppearanceNs);
+        return pattern.isEmpty() || pattern == name ||
+               (pattern.endsWith('*') && name.startsWith(QStringView(pattern).chopped(1)));
+      })) {
     result.insert(QLatin1String(kAppearanceNs), appearanceMap(values_));
   }
   return result;
