@@ -217,20 +217,6 @@ void AppChooser::filter(const QString& query, int group) {
   if (applications_.filter(query.trimmed(), static_cast<ApplicationGroup>(group))) refresh();
 }
 
-QVariantList AppChooser::rows() const {
-  QVariantList rows;
-  for (int i = 0; i < visibleCount(); ++i) {
-    const auto& app = *applications_.at(i);
-    rows.append(QVariantMap{{"appId", app.appId},
-                            {"name", app.name},
-                            {"icon", app.icon},
-                            {"description", app.description},
-                            {"recommended", app.recommended},
-                            {"isDefault", app.isDefault}});
-  }
-  return rows;
-}
-
 void AppChooser::refresh() {
   if (state_ == State::Activating && selectedRow() < 0) {
     discardAttempt();

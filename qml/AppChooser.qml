@@ -37,91 +37,107 @@ HnApplicationWindow {
     readonly property string selectedId: controller.selected
     onSelectedIdChanged: always.checked = false
 
-    component AppSection: Column {
-        id: section
-        required property bool modelData
-        readonly property var apps: listing.model.filter(app => app.recommended === modelData)
-        readonly property int offset: modelData ? 0 : listing.count - apps.length
-        function itemAt(index: int): Item {
-            return entries.itemAt(index);
-        }
-        visible: apps.length > 0
-        width: sections.width
-        spacing: root.gap
+    component AppRow: Item {
+        id: groupRow
+        required property int index
+        required property string appId
+        required property string name
+        required property string description
+        required property string iconName
+        required property bool recommended
+        required property bool isDefault
+        required property bool firstInGroup
+        required property bool lastInGroup
+        width: listing.width
+        height: slice.y + slice.height
         Controls.Label {
-            text: section.modelData ? qsTr("Recommended") : qsTr("Other applications")
+            id: heading
+            visible: groupRow.firstInGroup
+            y: groupRow.index > 0 ? root.inset : 0
+            text: groupRow.recommended ? qsTr("Recommended") : qsTr("Other applications")
             color: HoloniightPalette.textSecondary
         }
-        HnSurfaceFrame {
-            id: frame
-            objectName: "appSection"
-            surfaceRole: HnSurfaceRole.Control
-            borderColor: HoloniightPalette.borderSubtle
-            width: section.width
-            height: rows.height + 2 * borderWidth
-            Column {
-                id: rows
+        Item {
+            id: slice
+            width: parent.width
+            y: groupRow.firstInGroup ? heading.y + heading.height + root.gap : 0
+            height: row.y + row.height + (groupRow.lastInGroup ? frame.borderWidth : 0)
+            // Clip only the adjoining frame ends, leaving keyboard feedback intact.
+            Item {
+                anchors.fill: parent
+                clip: true
+                HnSurfaceFrame {
+                    id: frame
+                    objectName: "appSection"
+                    surfaceRole: HnSurfaceRole.Control
+                    borderColor: HoloniightPalette.borderSubtle
+                    width: parent.width
+                    y: groupRow.firstInGroup ? 0 : -row.height
+                    height: slice.height - y + (groupRow.lastInGroup ? 0 : row.height)
+                }
+            }
+            HnListDelegate {
+                id: row
                 x: frame.borderWidth
-                y: frame.borderWidth
-                Repeater {
-                    id: entries
-                    model: section.apps
-                    delegate: HnListDelegate {
-                        id: row
-                        required property int index
-                        required property var modelData
-                        readonly property int position: section.offset + index
-                        objectName: "appRow"
-                        dividerVisible: !keyboardCursor && index + 1 < section.apps.length
-                        width: frame.width - 2 * frame.borderWidth
-                        leftPadding: root.inset
-                        rightPadding: root.inset
-                        topPadding: root.gap + root.gap / 2
-                        bottomPadding: topPadding
-                        focusPolicy: Qt.NoFocus
-                        currentItemSelects: false
-                        highlighted: root.controller.selected === row.modelData.appId
-                        keyboardCursor: row.position === listing.currentIndex && listing.activeFocus && listing.HnInputInteraction.keyboardInput
-                        title: row.modelData.name
-                        subtitle: row.modelData.description
-                        subtitlePresentation: HnListDelegate.SingleLine
-                        trailingContent: row.modelData.isDefault ? badge : null
-                        Component {
-                            id: badge
-                            HnSurfaceFrame {
-                                implicitWidth: badgeLabel.implicitWidth + root.inset
-                                implicitHeight: badgeLabel.implicitHeight + root.inset / 2
-                                fillColor: row.highlighted ? HoloniightPalette.primary : HoloniightPalette.surface
-                                borderColor: row.secondaryForeground
-                                Controls.Label {
-                                    id: badgeLabel
-                                    anchors.centerIn: parent
-                                    text: qsTr("Default")
-                                    color: row.contentForeground
-                                }
-                            }
+                y: groupRow.firstInGroup ? frame.borderWidth : 0
+                objectName: "appRow"
+                dividerVisible: !keyboardCursor && !groupRow.lastInGroup
+                width: frame.width - 2 * frame.borderWidth
+                leftPadding: root.inset
+                rightPadding: root.inset
+                topPadding: root.gap + root.gap / 2
+                bottomPadding: topPadding
+                focusPolicy: Qt.NoFocus
+                currentItemSelects: false
+                highlighted: root.controller.selected === groupRow.appId
+                keyboardCursor: groupRow.index === listing.currentIndex && listing.activeFocus && listing.HnInputInteraction.keyboardInput
+                title: groupRow.name
+                subtitle: groupRow.description
+                subtitlePresentation: HnListDelegate.SingleLine
+                trailingContent: groupRow.isDefault ? badge : null
+                Component {
+                    id: badge
+                    HnSurfaceFrame {
+                        implicitWidth: badgeLabel.implicitWidth + root.inset
+                        implicitHeight: badgeLabel.implicitHeight + root.inset / 2
+                        fillColor: row.highlighted ? HoloniightPalette.primary : HoloniightPalette.surface
+                        borderColor: row.secondaryForeground
+                        Controls.Label {
+                            id: badgeLabel
+                            anchors.centerIn: parent
+                            text: qsTr("Default")
+                            color: row.contentForeground
                         }
-                        leadingContentAlignment: Qt.AlignVCenter
-                        leadingContent: HnIcon {
-                            id: appIcon
-                            size: 36
-                            rendering: HnIcon.Original
-                            readonly property string iconName: row.modelData.icon
-                            property string failedIcon
-                            onHasErrorChanged: {
-                                if (hasError)
-                                    Qt.callLater(() => failedIcon = iconName);
-                            }
-                            source: !iconName || failedIcon === iconName ? root.fallbackIcon : row.modelData.icon.startsWith("/") ? "file://" + row.modelData.icon : "image://icon/" + row.modelData.icon + "?revision=" + HnAppearance.revision + "&logicalSize=" + size
-                        }
-                        onClicked: {
-                            listing.currentIndex = row.position;
-                            listing.forceActiveFocus(Qt.MouseFocusReason);
-                            root.controller.select(row.modelData.appId);
-                        }
-                        onDoubleClicked: listing.activate()
                     }
                 }
+                leadingContentAlignment: Qt.AlignVCenter
+                leadingContent: HnIcon {
+                    id: appIcon
+                    size: 36
+                    rendering: HnIcon.Original
+                    readonly property string iconName: groupRow.iconName
+                    readonly property string identity: groupRow.appId
+                    onIdentityChanged: failedIcon = ""
+                    onIconNameChanged: failedIcon = ""
+                    property string failedIcon
+                    onHasErrorChanged: {
+                        if (hasError) {
+                            const idAtFailure = identity;
+                            const iconAtFailure = iconName;
+                            Qt.callLater(() => {
+                                if (identity === idAtFailure && iconName === iconAtFailure && hasError)
+                                    failedIcon = iconAtFailure;
+                            });
+                        }
+                    }
+                    source: !iconName || failedIcon === iconName ? root.fallbackIcon : groupRow.iconName.startsWith("/") ? "file://" + groupRow.iconName : "image://icon/" + groupRow.iconName + "?revision=" + HnAppearance.revision + "&logicalSize=" + size
+                }
+                onClicked: {
+                    listing.currentIndex = groupRow.index;
+                    listing.forceActiveFocus(Qt.MouseFocusReason);
+                    root.controller.select(groupRow.appId);
+                }
+                onDoubleClicked: listing.activate()
             }
         }
     }
@@ -308,7 +324,7 @@ HnApplicationWindow {
                             onActivated: root.controller.filter(search.text, currentIndex)
                         }
                     }
-                    Flickable {
+                    ListView {
                         id: listing
                         objectName: "appList"
                         Layout.fillWidth: true
@@ -318,44 +334,37 @@ HnApplicationWindow {
                         focus: true
                         activeFocusOnTab: true
                         contentWidth: width
-                        contentHeight: sections.height
                         boundsBehavior: Flickable.StopAtBounds
-                        readonly property var model: root.controller.rows
-                        readonly property int count: model.length
-                        property int currentIndex: -1
+                        model: root.controller.applications
+                        delegate: AppRow {}
+                        reuseItems: true
+                        keyNavigationEnabled: false
                         function moveCursor(step: int): void {
-                            if (count === 0)
-                                return;
-                            currentIndex = Math.max(0, Math.min(count - 1, currentIndex + step));
-                            revealCursor();
+                            if (count > 0) {
+                                currentIndex = Math.max(0, Math.min(count - 1, currentIndex + step));
+                                positionViewAtIndex(currentIndex, ListView.Contain);
+                            }
                         }
-                        function revealCursor(): void {
-                            if (currentIndex < 0 || groups.count < 2)
-                                return;
-                            const first = groups.itemAt(0) as AppSection;
-                            const section = currentIndex < first.apps.length ? first : (groups.itemAt(1) as AppSection);
-                            const row = section.itemAt(currentIndex - section.offset);
-                            if (!row)
-                                return;
-                            const top = row.mapToItem(sections, 0, 0).y;
-                            contentY = Math.max(0, Math.min(top, Math.max(contentY, top + row.height - height)));
+                        function restoreCursor(): void {
+                            currentIndex = count > 0 ? Math.max(0, root.controller.selectedRow) : -1;
+                            if (currentIndex >= 0)
+                                positionViewAtIndex(currentIndex, ListView.Contain);
+                        }
+                        Component.onCompleted: restoreCursor()
+                        Connections {
+                            target: root.controller
+                            function onRowsChanged(): void {
+                                listing.restoreCursor();
+                            }
                         }
                         Keys.onUpPressed: moveCursor(-1)
                         Keys.onDownPressed: moveCursor(1)
                         Controls.ScrollBar.vertical: Controls.ScrollBar {}
                         function activate(): void {
                             if (currentIndex >= 0 && currentIndex < count) {
-                                root.controller.select(root.controller.rows[currentIndex].appId);
+                                root.controller.selectRow(currentIndex);
                                 root.controller.open(always.checked);
                             }
-                        }
-                        onModelChanged: {
-                            currentIndex = model.length > 0 ? 0 : -1;
-                            for (let i = 0; i < model.length; ++i) {
-                                if (model[i].appId === root.controller.selected)
-                                    currentIndex = i;
-                            }
-                            Qt.callLater(revealCursor);
                         }
                         onActiveFocusChanged: {
                             if (activeFocus && root.narrow)
@@ -365,17 +374,7 @@ HnApplicationWindow {
                         Keys.onEnterPressed: activate()
                         Keys.onSpacePressed: {
                             if (currentIndex >= 0)
-                                root.controller.select(root.controller.rows[currentIndex].appId);
-                        }
-                        Column {
-                            id: sections
-                            width: listing.width
-                            spacing: root.inset
-                            Repeater {
-                                id: groups
-                                model: [true, false]
-                                delegate: AppSection {}
-                            }
+                                root.controller.selectRow(currentIndex);
                         }
                     }
                     Controls.Label {

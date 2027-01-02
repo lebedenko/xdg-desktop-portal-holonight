@@ -16,7 +16,6 @@ class AppChooser : public QObject {
   Q_PROPERTY(QAbstractItemModel* applications READ applications CONSTANT)
   Q_PROPERTY(int visibleCount READ visibleCount NOTIFY rowsChanged)
   Q_PROPERTY(int selectedRow READ selectedRow NOTIFY selectionChanged)
-  Q_PROPERTY(QVariantList rows READ rows NOTIFY rowsChanged)
   Q_PROPERTY(QString selected READ selected NOTIFY selectionChanged)
   Q_PROPERTY(bool canOpen READ canOpen NOTIFY selectionChanged)
   Q_PROPERTY(bool canPersist READ canPersist NOTIFY selectionChanged)
@@ -36,7 +35,6 @@ class AppChooser : public QObject {
   [[nodiscard]] int visibleCount() const { return applications_.rowCount(); }
   [[nodiscard]] int selectedRow() const { return applications_.rowFor(selected_); }
   Q_INVOKABLE void selectRow(int row);
-  [[nodiscard]] QVariantList rows() const;
   [[nodiscard]] QString selected() const { return selected_; }
   [[nodiscard]] bool canOpen() const;
   [[nodiscard]] bool canPersist() const;

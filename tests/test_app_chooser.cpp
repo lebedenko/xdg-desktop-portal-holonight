@@ -425,6 +425,35 @@ class AppChooserTests : public QObject {
     QVERIFY(chooser.details().contains("modified"));
   }
 
+  void boundedDelegates() {
+    for (int count : {10, 100, 1000}) {
+      QStringList ids;
+      for (int i = 0; i < count; ++i) ids.append("unknown" + QString::number(i));
+      AppChooser chooser(ids, {}, {});
+      QWindow* window = nullptr;
+      QmlPresenter presenter([&](QWindow* created, const QString& parent) {
+        window = created;
+        return new WaylandParent(created, parent, created);
+      });
+      QVERIFY(presenter.show(&chooser, {}));
+      QTRY_VERIFY(window && window->isVisible());
+      auto* list = window->findChild<QQuickItem*>("appList");
+      QVERIFY(list);
+      QTRY_COMPARE(list->property("count").toInt(), count);
+      for (int repeat = 0; repeat < 3; ++repeat) {
+        chooser.filter("9", 0);
+        QTRY_COMPARE(list->property("count").toInt(), chooser.visibleCount());
+        chooser.filter({}, 0);
+        QTRY_COMPARE(list->property("count").toInt(), count);
+        QTest::qWait(1);
+        const auto live = visualChildren(list, "appRow").size();
+        QVERIFY(live > 0 && live < 50);
+      }
+      chooser.cancel();
+      presenter.close(&chooser);
+    }
+  }
+
   void keyboardAndLayout() {
     QWindow* window = nullptr;
     AppChooser chooser(offered, mime, {});
@@ -446,18 +475,14 @@ class AppChooserTests : public QObject {
     auto* close = window->findChild<QQuickItem*>("appClose");
     QVERIFY(close);
     const auto right = [](QQuickItem* item) { return item->mapToScene({item->width(), 0}).x(); };
-    const auto sections = visualChildren(list, "appSection");
-    QCOMPARE(sections.size(), 2);
-    for (auto* section : sections) {
-      QVERIFY(section->isVisible());
+    QTRY_COMPARE(visualChildren(list, "appRow").size(), 3);
+    for (auto* section : visualChildren(list, "appSection")) {
       QVERIFY(section->property("effectiveRadius").toReal() > 0);
-      const auto rows = visualChildren(section, "appRow");
-      QVERIFY(!rows.isEmpty());
-      for (qsizetype index = 0; index < rows.size(); ++index) {
-        const auto* row = rows.at(index);
-        const bool hasDivider = index + 1 < rows.size() && !row->property("keyboardCursor").toBool();
-        QCOMPARE(row->property("dividerVisible").toBool(), hasDivider);
-      }
+    }
+    for (auto* row : visualChildren(list, "appRow")) {
+      const bool hasDivider = !row->parentItem()->parentItem()->property("lastInGroup").toBool() &&
+                              !row->property("keyboardCursor").toBool();
+      QCOMPARE(row->property("dividerVisible").toBool(), hasDivider);
     }
     QVERIFY(header->property("source").toString().contains("holonight-shell"));
     QTRY_VERIFY(!header->property("hasError").toBool());
@@ -500,8 +525,10 @@ class AppChooserTests : public QObject {
     QTRY_VERIFY(open->isEnabled());
     QTest::keyClick(window, Qt::Key_Down);
     QTRY_VERIFY(list->hasActiveFocus());
-    const auto recommended = visualChildren(list, "appSection").first();
-    const auto rows = visualChildren(recommended, "appRow");
+    auto* current = list->property("currentItem").value<QQuickItem*>();
+    QVERIFY(current);
+    const auto rows = visualChildren(current, "appRow");
+    QCOMPARE(rows.size(), 1);
     QTRY_VERIFY(rows.first()->property("keyboardCursor").toBool());
     QVERIFY(!rows.first()->property("dividerVisible").toBool());
     QTest::keyClick(window, Qt::Key_Down);
