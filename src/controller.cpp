@@ -11,14 +11,48 @@
 #include <fnmatch.h>
 
 namespace Portal {
+namespace {
+QString validationMessage(ValidationError error) {
+  switch (error) {
+    case ValidationError::Unavailable:
+      return "A selected entry is unavailable or has changed type.";
+    case ValidationError::InvalidName:
+      return "Enter a valid filename.";
+    case ValidationError::InspectionFailed:
+      return "Cannot inspect the destination.";
+    case ValidationError::NotWritable:
+      return "The existing destination is not a writable file.";
+    case ValidationError::MissingNames:
+      return "No filenames were supplied.";
+    case ValidationError::InvalidComponent:
+      return "A filename is empty or contains an invalid path component.";
+    case ValidationError::NotAbsolute:
+      return "Select an absolute local path.";
+    case ValidationError::InvalidFolder:
+      return "The destination folder is unavailable or not writable.";
+    case ValidationError::SelectFolder:
+      return "Select a folder.";
+    case ValidationError::SelectFile:
+      return "Select a file.";
+    case ValidationError::Cancelled:
+      return {};
+  }
+  std::unreachable();
+}
+}  // namespace
+
 bool EntryFilter::updateSelection(const QList<QByteArray>& paths) {
   // SelectionSession also reports cursor and mode changes. Keep an implicitly shared snapshot.
-  if (previous_ == paths) return false;
+  if (previous_ == paths) {
+    return false;
+  }
   previous_ = paths;
   QSet<QByteArray> next(paths.cbegin(), paths.cend());
   if (selected_ != next) {
     selected_.swap(next);
-    if (rowCount() > 0) emit dataChanged(index(0, 0), index(rowCount() - 1, 0), {SelectedRole});
+    if (rowCount() > 0) {
+      emit dataChanged(index(0, 0), index(rowCount() - 1, 0), {SelectedRole});
+    }
   }
   return true;
 }
@@ -29,30 +63,41 @@ void EntryFilter::prepare(const Filter& filter) {
   mime_prefixes_.clear();
   unrestricted_ = filter.patterns.isEmpty();
   for (const auto& pattern : filter.patterns) {
-    if (pattern.kind == 0)
+    if (pattern.kind == 0) {
       globs_.append(pattern.value.toUtf8());
-    else if (pattern.kind == 1) {
-      if (pattern.value.endsWith("/*"))
+    } else if (pattern.kind == 1) {
+      if (pattern.value.endsWith("/*")) {
         mime_prefixes_.append(pattern.value.chopped(1));
-      else
+      } else {
         mime_types_.append(pattern.value);
+      }
     }
   }
 }
 
 bool EntryFilter::filterAcceptsRow(int row, const QModelIndex& parent) const {
-  if (!searching && unrestricted_) return true;
+  if (!searching && unrestricted_) {
+    return true;
+  }
   const auto index = sourceModel()->index(row, 0, parent);
   const auto native = index.data(DirectoryRoles::NativePathRole).toByteArray();
-  if (searching && !matches.contains(native)) return false;
-  if (unrestricted_ || index.data(DirectoryRoles::IsDirRole).toBool()) return true;
+  if (searching && !matches.contains(native)) {
+    return false;
+  }
+  if (unrestricted_ || index.data(DirectoryRoles::IsDirRole).toBool()) {
+    return true;
+  }
   if (!globs_.isEmpty()) {
     const auto basename = native.mid(native.lastIndexOf('/') + 1);
-    if (std::ranges::any_of(
-            globs_, [&](const QByteArray& glob) { return ::fnmatch(glob.constData(), basename.constData(), 0) == 0; }))
+    if (std::ranges::any_of(globs_, [&](const QByteArray& glob) {
+          return ::fnmatch(glob.constData(), basename.constData(), 0) == 0;
+        })) {
       return true;
+    }
   }
-  if (!needsMime()) return false;
+  if (!needsMime()) {
+    return false;
+  }
   const auto cached = mime_names.constFind(native);
   const auto mime = cached == mime_names.cend()
                         ? QMimeDatabase().mimeTypeForFile(index.data(DirectoryRoles::NameRole).toString(),
@@ -112,7 +157,9 @@ Controller::Controller(Options options, HolonightFileBrowser::ImageRuntimeOption
   connect(&filter_, &QAbstractItemModel::layoutChanged, this, &Controller::scheduleReconciliation);
   connect(&filter_, &QAbstractItemModel::dataChanged, this,
           [this](const QModelIndex&, const QModelIndex&, const QList<int>& roles) {
-            if (roles.size() == 1 && roles.first() == EntryFilter::SelectedRole) return;
+            if (roles.size() == 1 && roles.first() == EntryFilter::SelectedRole) {
+              return;
+            }
             ++preview_revision_;
             scheduleReconciliation();
           });
@@ -138,6 +185,10 @@ Controller::Controller(Options options, HolonightFileBrowser::ImageRuntimeOption
       emit changed();
     }
   });
+  connect(&validation_, &ValidationCoordinator::changed, this, &Controller::changed);
+  connect(&validation_, &ValidationCoordinator::accepted, this, &Controller::finish);
+  connect(&validation_, &ValidationCoordinator::failed, this,
+          [this](ValidationError error) { validation_error_ = validationMessage(error); });
   initializeLocation();
 }
 // Qt parents own watchers, including when the controller is cancelled before completion.
@@ -216,12 +267,7 @@ void Controller::stop() {
 }
 void Controller::invalidateValidation() {
   validation_error_.clear();
-  ++validation_generation_;
-  if (validation_cancel_) {
-    validation_cancel_->store(true);
-  }
-  validating_ = false;
-  overwrite_pending_ = false;
+  validation_.invalidate();
 }
 QStringList Controller::filterNames() const {
   QStringList names;
@@ -335,7 +381,9 @@ void Controller::goForward() {
 }
 void Controller::navigateNative(const QByteArray& path) { navigateTo(path, true); }
 void Controller::navigateTo(const QByteArray& path, bool recordHistory) {
-  if (stopped_) return;
+  if (stopped_) {
+    return;
+  }
   initial_notice_.clear();
   directory_error_.clear();
   invalidateValidation();
@@ -512,10 +560,10 @@ void Controller::accept() {
     activate(cursor());
     return;
   }
-  startValidation(false);
+  startValidation();
 }
-void Controller::startValidation(bool overwriteConfirmed) {
-  if (stopped_ || busy() || overwrite_pending_) {
+void Controller::startValidation() {
+  if (stopped_ || busy() || overwritePending()) {
     return;
   }
   QList<QByteArray> paths;
@@ -535,41 +583,13 @@ void Controller::startValidation(bool overwriteConfirmed) {
   } else if (!multiple() && selectable(cursor())) {
     paths.append(rowPath(cursor()));
   }
-  invalidateValidation();
-  validating_ = true;
-  emit changed();
-  const auto generation = validation_generation_;
-  const auto token = validation_cancel_ = std::make_shared<std::atomic_bool>(false);
-  auto* watcher = new QFutureWatcher<Validation>(this);
-  connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, generation, overwriteConfirmed] {
-    const auto result = watcher->result();
-    watcher->deleteLater();
-    if (stopped_ || generation != validation_generation_) {
-      return;
-    }
-    validating_ = false;
-    if (!result.error.isEmpty()) {
-      validation_error_ = result.error;
-    } else if (result.overwrite && !overwriteConfirmed) {
-      overwrite_pending_ = true;
-    } else {
-      finish(result.paths);
-    }
-    emit changed();
-  });
-  watcher->setFuture(QtConcurrent::run([options = options_, paths, token] {
-    return validate(options.operation, options.directory, paths, options.files, token);
-  }));
+  validation_error_.clear();
+  validation_.start(options_.operation, options_.directory, paths, options_.files);
 }
 void Controller::confirmOverwrite(bool confirm) {
-  if (!overwrite_pending_ || stopped_) {
-    return;
+  if (!stopped_) {
+    validation_.confirmOverwrite(confirm);
   }
-  overwrite_pending_ = false;
-  if (confirm) {
-    startValidation(true);
-  }
-  emit changed();
 }
 void Controller::finish(const QList<QByteArray>& paths) {
   QStringList uris;

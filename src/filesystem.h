@@ -2,6 +2,7 @@
 #include "wire.h"
 
 #include <atomic>
+#include <expected>
 #include <memory>
 
 namespace Portal {
@@ -12,12 +13,24 @@ bool directoryExists(const QByteArray& path);
 QByteArray parentPath(const QByteArray& value);
 QByteArray joinPath(const QByteArray& folder, const QByteArray& name);
 QString localUri(const QByteArray& path);
-struct Validation {
-  QList<QByteArray> paths;
-  QString error;
-  bool overwrite = false;
-  qsizetype candidate_probes = 0;
+enum class ValidationError : std::uint8_t {
+  Unavailable,
+  InvalidName,
+  InspectionFailed,
+  NotWritable,
+  MissingNames,
+  InvalidComponent,
+  NotAbsolute,
+  InvalidFolder,
+  SelectFolder,
+  SelectFile,
+  Cancelled,
 };
-Validation validate(Operation operation, bool directory, const QList<QByteArray>& paths, const Names& names,
-                    const std::shared_ptr<std::atomic_bool>& cancelled);
+struct ValidatedPaths {
+  QList<QByteArray> paths;
+  bool overwrite = false;
+};
+using ValidationResult = std::expected<ValidatedPaths, ValidationError>;
+ValidationResult validate(Operation operation, bool directory, const QList<QByteArray>& paths, const Names& names,
+                          const std::shared_ptr<std::atomic_bool>& cancelled, qsizetype* probes = nullptr);
 }  // namespace Portal

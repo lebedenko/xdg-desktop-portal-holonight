@@ -36,35 +36,35 @@ QByteArray joinPath(const QByteArray& folder, const QByteArray& name) {
 }
 QString localUri(const QByteArray& path) { return HolonightFileBrowser::localUrl(path).toString(QUrl::FullyEncoded); }
 namespace {
-Validation validateOpen(bool directory, const QList<QByteArray>& paths,
-                        const std::shared_ptr<std::atomic_bool>& cancelled) {
+ValidationResult validateOpen(bool directory, const QList<QByteArray>& paths,
+                              const std::shared_ptr<std::atomic_bool>& cancelled) {
   for (const auto& path : paths) {
     if (cancelled->load()) {
-      return {};
+      return std::unexpected(ValidationError::Cancelled);
     }
     struct stat metadata{};
     if (::stat(path.constData(), &metadata) != 0 || directory != S_ISDIR(metadata.st_mode)) {
-      return {.paths = {}, .error = "A selected entry is unavailable or has changed type.", .overwrite = false};
+      return std::unexpected(ValidationError::Unavailable);
     }
   }
-  return {.paths = paths, .error = {}, .overwrite = false};
+  return ValidatedPaths{.paths = paths};
 }
-Validation validateSave(const QByteArray& path) {
+ValidationResult validateSave(const QByteArray& path) {
   const auto name = path.mid(path.lastIndexOf('/') + 1);
   if (!validName(name)) {
-    return {.paths = {}, .error = "Enter a valid filename.", .overwrite = false};
+    return std::unexpected(ValidationError::InvalidName);
   }
   struct stat metadata{};
   const bool exists = ::lstat(path.constData(), &metadata) == 0;
   if (!exists && errno != ENOENT) {
-    return {.paths = {}, .error = "Cannot inspect the destination.", .overwrite = false};
+    return std::unexpected(ValidationError::InspectionFailed);
   }
   struct stat target{};
   if (exists &&
       (::stat(path.constData(), &target) != 0 || S_ISDIR(target.st_mode) || ::access(path.constData(), W_OK) != 0)) {
-    return {.paths = {}, .error = "The existing destination is not a writable file.", .overwrite = false};
+    return std::unexpected(ValidationError::NotWritable);
   }
-  return {.paths = {path}, .error = {}, .overwrite = exists};
+  return ValidatedPaths{.paths = {path}, .overwrite = exists};
 }
 QByteArray numberedName(const QByteArray& name, int number) {
   auto dot = name.lastIndexOf('.');
@@ -73,34 +73,36 @@ QByteArray numberedName(const QByteArray& name, int number) {
   }
   return name.left(dot) + " (" + QByteArray::number(number) + ")" + name.mid(dot);
 }
-Validation validateMany(const QByteArray& folder, const Names& names,
-                        const std::shared_ptr<std::atomic_bool>& cancelled) {
+ValidationResult validateMany(const QByteArray& folder, const Names& names,
+                              const std::shared_ptr<std::atomic_bool>& cancelled, qsizetype* probes) {
   if (names.isEmpty()) {
-    return {.paths = {}, .error = "No filenames were supplied.", .overwrite = false};
+    return std::unexpected(ValidationError::MissingNames);
   }
-  Validation result;
+  ValidatedPaths result;
   QSet<QByteArray> used;
   QHash<QByteArray, int> nextSuffix;
   for (const auto& supplied : names) {
     const auto name = unterminate(supplied);
     if (!validName(name)) {
-      return {.paths = {}, .error = "A filename is empty or contains an invalid path component.", .overwrite = false};
+      return std::unexpected(ValidationError::InvalidComponent);
     }
     auto& next = nextSuffix[name];
     for (;;) {
       if (cancelled->load()) {
-        return {};
+        return std::unexpected(ValidationError::Cancelled);
       }
       const int number = next++;
       const auto path = joinPath(folder, number == 0 ? name : numberedName(name, number));
       if (used.contains(path)) {
         continue;
       }
-      ++result.candidate_probes;
+      if (probes != nullptr) {
+        ++*probes;
+      }
       struct stat metadata{};
       const bool exists = ::lstat(path.constData(), &metadata) == 0;
       if (!exists && errno != ENOENT) {
-        return {.paths = {}, .error = "Cannot inspect the destination.", .overwrite = false};
+        return std::unexpected(ValidationError::InspectionFailed);
       }
       if (!exists) {
         used.insert(path);
@@ -112,14 +114,17 @@ Validation validateMany(const QByteArray& folder, const Names& names,
   return result;
 }
 }  // namespace
-Validation validate(Operation operation, bool directory, const QList<QByteArray>& paths, const Names& names,
-                    const std::shared_ptr<std::atomic_bool>& cancelled) {
+ValidationResult validate(Operation operation, bool directory, const QList<QByteArray>& paths, const Names& names,
+                          const std::shared_ptr<std::atomic_bool>& cancelled, qsizetype* probes) {
+  if (cancelled->load()) {
+    return std::unexpected(ValidationError::Cancelled);
+  }
   if (paths.isEmpty()) {
-    return {.paths = {}, .error = directory ? "Select a folder." : "Select a file.", .overwrite = false};
+    return std::unexpected(directory ? ValidationError::SelectFolder : ValidationError::SelectFile);
   }
   for (const auto& path : paths) {
     if (!absolutePath(path)) {
-      return {.paths = {}, .error = "Select an absolute local path.", .overwrite = false};
+      return std::unexpected(ValidationError::NotAbsolute);
     }
   }
   if (operation == Operation::Open) {
@@ -127,11 +132,11 @@ Validation validate(Operation operation, bool directory, const QList<QByteArray>
   }
   const auto folder = operation == Operation::Save ? parentPath(paths.front()) : paths.front();
   if (!directoryExists(folder) || ::access(folder.constData(), W_OK | X_OK) != 0) {
-    return {.paths = {}, .error = "The destination folder is unavailable or not writable.", .overwrite = false};
+    return std::unexpected(ValidationError::InvalidFolder);
   }
   if (cancelled->load()) {
-    return {};
+    return std::unexpected(ValidationError::Cancelled);
   }
-  return operation == Operation::Save ? validateSave(paths.front()) : validateMany(folder, names, cancelled);
+  return operation == Operation::Save ? validateSave(paths.front()) : validateMany(folder, names, cancelled, probes);
 }
 }  // namespace Portal

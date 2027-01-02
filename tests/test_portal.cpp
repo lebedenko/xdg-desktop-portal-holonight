@@ -369,21 +369,50 @@ class PortalTests : public QObject {
     QVERIFY(localUri("relative").isEmpty());
     QVERIFY(localUri(QByteArray("/a\0b", 4)).isEmpty());
   }
+  void typedValidationFailures() {
+    QTemporaryDir temp;
+    const auto folder = QFile::encodeName(temp.path());
+    const auto token = std::make_shared<std::atomic_bool>(false);
+    const auto check = [&](Operation operation, bool directory, const Names& paths, const Names& names,
+                           ValidationError expected) {
+      const auto result = validate(operation, directory, paths, names, token);
+      QVERIFY(!result);
+      QCOMPARE(result.error(), expected);
+    };
+    check(Operation::Open, false, {}, {}, ValidationError::SelectFile);
+    check(Operation::Open, true, {}, {}, ValidationError::SelectFolder);
+    check(Operation::Open, false, {"relative"}, {}, ValidationError::NotAbsolute);
+    check(Operation::Open, false, {folder}, {}, ValidationError::Unavailable);
+    check(Operation::Save, false, {folder + "/."}, {}, ValidationError::InvalidName);
+    check(Operation::Save, false, {folder + "/missing/file"}, {}, ValidationError::InvalidFolder);
+    check(Operation::Save, false, {folder}, {}, ValidationError::NotWritable);
+    check(Operation::SaveMany, true, {folder}, {}, ValidationError::MissingNames);
+    check(Operation::SaveMany, true, {folder}, {".."}, ValidationError::InvalidComponent);
+    check(Operation::SaveMany, true, {folder}, {QByteArray(256, 'x')}, ValidationError::InspectionFailed);
+    token->store(true);
+    check(Operation::Open, true, {folder}, {}, ValidationError::Cancelled);
+  }
+
   void saveCandidateProbes() {
     QTemporaryDir temp;
     const auto folder = QFile::encodeName(temp.path());
     auto token = std::make_shared<std::atomic_bool>(false);
-    const auto duplicates = validate(Operation::SaveMany, true, {folder}, Names(2000, "same.txt"), token);
-    QCOMPARE(duplicates.paths.size(), 2000);
-    QCOMPARE(duplicates.candidate_probes, 2000);
-    QCOMPARE(duplicates.paths.back(), folder + "/same (1999).txt");
+    qsizetype probes = 0;
+    const auto duplicates = validate(Operation::SaveMany, true, {folder}, Names(2000, "same.txt"), token, &probes);
+    QVERIFY(duplicates);
+    QCOMPARE(duplicates->paths.size(), 2000);
+    QCOMPARE(probes, 2000);
+    QCOMPARE(duplicates->paths.back(), folder + "/same (1999).txt");
     writeFile(folder + "/a.txt");
-    const auto overlap = validate(Operation::SaveMany, true, {folder}, {"a.txt", "a (1).txt", "a.txt"}, token);
-    QCOMPARE(overlap.paths, (Names{folder + "/a (1).txt", folder + "/a (1) (1).txt", folder + "/a (2).txt"}));
-    QCOMPARE(overlap.candidate_probes, 4);
-    QVERIFY(!validate(Operation::SaveMany, true, {folder}, {QByteArray(256, 'a')}, token).error.isEmpty());
+    probes = 0;
+    const auto overlap = validate(Operation::SaveMany, true, {folder}, {"a.txt", "a (1).txt", "a.txt"}, token, &probes);
+    QVERIFY(overlap);
+    QCOMPARE(overlap->paths, (Names{folder + "/a (1).txt", folder + "/a (1) (1).txt", folder + "/a (2).txt"}));
+    QCOMPARE(probes, 4);
+    QVERIFY(!validate(Operation::SaveMany, true, {folder}, {QByteArray(256, 'a')}, token).has_value());
     token->store(true);
-    QVERIFY(validate(Operation::SaveMany, true, {folder}, {"a.txt"}, token).paths.isEmpty());
+    QCOMPARE(validate(Operation::SaveMany, true, {folder}, {"a.txt"}, token),
+             std::unexpected(ValidationError::Cancelled));
   }
   void saveCollisionsLeaveFilesystemUnchanged() {
     QTemporaryDir temp;
@@ -394,8 +423,8 @@ class PortalTests : public QObject {
     const auto before = QDir(temp.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot);
     auto token = std::make_shared<std::atomic_bool>(false);
     auto result = validate(Operation::SaveMany, true, {folder}, {"report.txt", "report.txt", odd, odd}, token);
-    QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
-    QCOMPARE(result.paths,
+    QVERIFY(result);
+    QCOMPARE(result->paths,
              (QList<QByteArray>{joinPath(folder, "report (2).txt"), joinPath(folder, "report (3).txt"),
                                 joinPath(folder, odd), joinPath(folder, QByteArray("bad") + char(0xff) + " (1).txt")}));
     QCOMPARE(QDir(temp.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), before);
@@ -403,11 +432,11 @@ class PortalTests : public QObject {
     QVERIFY(existing.open(QIODevice::ReadOnly));
     QCOMPARE(existing.readAll(), "unchanged");
     result = validate(Operation::Save, false, {joinPath(folder, "report.txt")}, {}, token);
-    QVERIFY(result.overwrite);
+    QVERIFY(result && result->overwrite);
     for (const auto& name : Names{"", ".", "..", "a/b", QByteArray("a\0b", 3)}) {
-      QVERIFY(!validate(Operation::SaveMany, true, {folder}, {name}, token).error.isEmpty());
+      QVERIFY(!validate(Operation::SaveMany, true, {folder}, {name}, token).has_value());
     }
-    QVERIFY(!validate(Operation::Save, false, {folder + "/missing/file"}, {}, token).error.isEmpty());
+    QVERIFY(!validate(Operation::Save, false, {folder + "/missing/file"}, {}, token).has_value());
   }
   void childOnlyListingsAndParentNavigation() {
     QTemporaryDir temp;

@@ -46,6 +46,7 @@
     "singleFileKeyboardMovementUpdatesSelection",
     "singleFolderClickSelectsDestination",
     "staleNavigationAndValidation",
+    "typedValidationFailures",
     "unavailableParent",
     "uriPreservesBytes",
     "wireRoundTripAndIntrospection",

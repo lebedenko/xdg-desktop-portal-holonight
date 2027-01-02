@@ -1,6 +1,7 @@
 #pragma once
 #include "filesystem.h"
 #include "search_coordinator.h"
+#include "validation_coordinator.h"
 
 #include <QSet>
 #include <QSortFilterProxyModel>
@@ -95,11 +96,13 @@ class Controller : public QObject {
   [[nodiscard]] QString location() const { return QString::fromUtf8(folder_); }
   [[nodiscard]] QString filename() const { return QString::fromUtf8(filename_); }
   [[nodiscard]] QString explanation() const {
-    if (!validation_error_.isEmpty()) return validation_error_;
+    if (!validation_error_.isEmpty()) {
+      return validation_error_;
+    }
     return directory_error_.isEmpty() ? initial_notice_ : directory_error_;
   }
-  [[nodiscard]] bool busy() const { return validating_ || initializing_ || reader_->scanning(); }
-  [[nodiscard]] bool overwritePending() const { return overwrite_pending_; }
+  [[nodiscard]] bool busy() const { return validation_.busy() || initializing_ || reader_->scanning(); }
+  [[nodiscard]] bool overwritePending() const { return validation_.overwritePending(); }
   [[nodiscard]] bool canGoBack() const { return history_index_ > 0; }
   [[nodiscard]] bool canGoForward() const { return history_index_ + 1 < history_.size(); }
   Q_INVOKABLE void goBack();
@@ -157,7 +160,7 @@ class Controller : public QObject {
   void syncPreview();
   void initializeLocation();
   friend class ::PortalTests;
-  void startValidation(bool overwriteConfirmed);
+  void startValidation();
   void finish(const QList<QByteArray>& paths);
   void invalidateValidation();
   PreviewService* preview_;
@@ -184,13 +187,10 @@ class Controller : public QObject {
   QTimer reconciliation_;
   bool directory_dirty_ = false;
   int filter_index_ = -1;
-  quint64 validation_generation_ = 0;
+  ValidationCoordinator validation_;
   quint64 navigation_generation_ = 0;
   quint64 filename_generation_ = 0;
-  std::shared_ptr<std::atomic_bool> validation_cancel_;
   bool initializing_ = true;
-  bool validating_ = false;
-  bool overwrite_pending_ = false;
   bool stopped_ = false;
   bool reader_retired_ = false;
   bool preview_retired_ = false;
