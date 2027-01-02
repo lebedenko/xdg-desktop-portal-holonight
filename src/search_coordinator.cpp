@@ -49,12 +49,13 @@ QString probeMime(const HolonightFileBrowser::FolderSearchEntry& entry, const st
   return QMimeDatabase().mimeTypeForFileNameAndData(entry.name, bytes).name();
 }
 void classifyMissing(const QList<HolonightFileBrowser::FolderSearchEntry>& records, const std::atomic_bool& cancelled,
-                     QHash<QByteArray, QString>& names, const std::function<void()>& onRead) {
+                     QHash<QByteArray, QString>& names, const QSet<QByteArray>* matches,
+                     const std::function<void()>& onRead) {
   for (const auto& entry : records) {
     if (cancelled.load()) {
       return;
     }
-    if (entry.directory || names.contains(entry.path)) {
+    if (entry.directory || (matches && !matches->contains(entry.path)) || names.contains(entry.path)) {
       continue;
     }
     const auto mime = probeMime(entry, onRead);
@@ -165,8 +166,7 @@ void SearchCoordinator::snapshot() {
 }
 
 void SearchCoordinator::start() {
-  const bool mimeNeeded =
-      std::ranges::any_of(filter_.filter.patterns, [](const Pattern& item) { return item.kind == 1; });
+  const bool mimeNeeded = filter_.needsMime();
   if (scanning_) {
     return;
   }
@@ -191,11 +191,11 @@ void SearchCoordinator::start() {
           beforeWork();
         }
         Result result{.matches = {}, .mime_names = cached};
-        if (mimeNeeded) {
-          classifyMissing(records, *token, result.mime_names, onRead);
-        }
         if (!query.isEmpty()) {
           result.matches = HolonightFileBrowser::matchFolder(records, query, *token);
+        }
+        if (mimeNeeded) {
+          classifyMissing(records, *token, result.mime_names, query.isEmpty() ? nullptr : &result.matches, onRead);
         }
         return result;
       }));

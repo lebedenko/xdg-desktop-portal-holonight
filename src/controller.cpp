@@ -23,32 +23,45 @@ bool EntryFilter::updateSelection(const QList<QByteArray>& paths) {
   return true;
 }
 
-bool EntryFilter::filterAcceptsRow(int row, const QModelIndex& parent) const {
-  const auto index = sourceModel()->index(row, 0, parent);
-  const bool directory = index.data(DirectoryRoles::IsDirRole).toBool();
-  if (searching && !matches.contains(index.data(DirectoryRoles::NativePathRole).toByteArray())) {
-    return false;
-  }
-  if (directory || filter.patterns.isEmpty()) {
-    return true;
-  }
-  const auto name = index.data(DirectoryRoles::NameRole).toString();
-  const auto native = index.data(DirectoryRoles::NativePathRole).toByteArray();
-  const auto basename = native.mid(native.lastIndexOf('/') + 1);
-  return std::ranges::any_of(filter.patterns, [&](const Pattern& pattern) {
-    if (pattern.kind == 0) {
-      return ::fnmatch(pattern.value.toUtf8().constData(), basename.constData(), 0) == 0;
+void EntryFilter::prepare(const Filter& filter) {
+  globs_.clear();
+  mime_types_.clear();
+  mime_prefixes_.clear();
+  unrestricted_ = filter.patterns.isEmpty();
+  for (const auto& pattern : filter.patterns) {
+    if (pattern.kind == 0)
+      globs_.append(pattern.value.toUtf8());
+    else if (pattern.kind == 1) {
+      if (pattern.value.endsWith("/*"))
+        mime_prefixes_.append(pattern.value.chopped(1));
+      else
+        mime_types_.append(pattern.value);
     }
-    if (pattern.kind != 1) {
-      return false;
-    }
-    const auto cached = mime_names.constFind(native);
-    const auto mime = cached == mime_names.cend() ? QMimeDatabase().mimeTypeForFile(name, QMimeDatabase::MatchExtension)
-                                                  : QMimeDatabase().mimeTypeForName(*cached);
-    return mime.inherits(pattern.value) ||
-           (pattern.value.endsWith("/*") && mime.name().startsWith(pattern.value.chopped(1)));
-  });
+  }
 }
+
+bool EntryFilter::filterAcceptsRow(int row, const QModelIndex& parent) const {
+  if (!searching && unrestricted_) return true;
+  const auto index = sourceModel()->index(row, 0, parent);
+  const auto native = index.data(DirectoryRoles::NativePathRole).toByteArray();
+  if (searching && !matches.contains(native)) return false;
+  if (unrestricted_ || index.data(DirectoryRoles::IsDirRole).toBool()) return true;
+  if (!globs_.isEmpty()) {
+    const auto basename = native.mid(native.lastIndexOf('/') + 1);
+    if (std::ranges::any_of(
+            globs_, [&](const QByteArray& glob) { return ::fnmatch(glob.constData(), basename.constData(), 0) == 0; }))
+      return true;
+  }
+  if (!needsMime()) return false;
+  const auto cached = mime_names.constFind(native);
+  const auto mime = cached == mime_names.cend()
+                        ? QMimeDatabase().mimeTypeForFile(index.data(DirectoryRoles::NameRole).toString(),
+                                                          QMimeDatabase::MatchExtension)
+                        : QMimeDatabase().mimeTypeForName(*cached);
+  return std::ranges::any_of(mime_prefixes_, [&](const QString& prefix) { return mime.name().startsWith(prefix); }) ||
+         std::ranges::any_of(mime_types_, [&](const QString& type) { return mime.inherits(type); });
+}
+
 Controller::Controller(Options options, QObject* parent)
     : Controller(std::move(options), HolonightFileBrowser::defaultImageRuntimeOptions(), parent) {}
 Controller::Controller(Options options, HolonightFileBrowser::ImageRuntimeOptions runtime, QObject* parent)
@@ -300,7 +313,7 @@ void Controller::setFilterIndex(int value) {
     return;
   }
   filter_index_ = value;
-  filter_.filter = options_.filters[value];
+  filter_.prepare(options_.filters[value]);
   search_.filterChanged();
   emit changed();
 }

@@ -30,7 +30,8 @@ class EntryFilter : public QSortFilterProxyModel {
     return roles;
   }
   bool updateSelection(const QList<QByteArray>& paths);
-  Filter filter;
+  void prepare(const Filter& filter);
+  [[nodiscard]] bool needsMime() const { return !mime_types_.isEmpty() || !mime_prefixes_.isEmpty(); }
   bool searching = false;
   QSet<QByteArray> matches;
   QHash<QByteArray, QString> mime_names;
@@ -40,6 +41,10 @@ class EntryFilter : public QSortFilterProxyModel {
   }
 
  private:
+  QList<QByteArray> globs_;
+  QStringList mime_types_;
+  QStringList mime_prefixes_;
+  bool unrestricted_ = true;
   QList<QByteArray> previous_;
   QSet<QByteArray> selected_;
 

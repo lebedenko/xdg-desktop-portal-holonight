@@ -853,6 +853,34 @@ class PortalTests : public QObject {
     QCOMPARE(controller.entries()->rowCount(), 2);
     QVERIFY(!controller.search_.active_);
   }
+  void restrictiveMimeSearch() {
+    QTemporaryDir temp;
+    const auto folder = QFile::encodeName(temp.path());
+    writeFile(folder + "/alpha");
+    writeFile(folder + "/beta");
+    writeFile(folder + "/gamma.txt");
+    auto options = folderOptions(folder);
+    options.filters = {{"All", {}}, {"Mixed", {{0, "*.txt"}, {1, "image/*"}}}};
+    Controller controller(options);
+    QTRY_VERIFY(!controller.busy());
+    const auto reads = std::make_shared<std::atomic_int>(0);
+    controller.search_.on_read_for_test_ = [reads] { ++*reads; };
+    controller.search("alpha");
+    controller.setFilterIndex(1);
+    QTRY_VERIFY(controller.filter_.mime_names.contains(folder + "/alpha"));
+    QCOMPARE(reads->load(), 1);
+    controller.search("beta");
+    QTRY_VERIFY(controller.filter_.mime_names.contains(folder + "/beta"));
+    QCOMPARE(reads->load(), 2);
+    controller.search("alpha");
+    QTRY_VERIFY(controller.filter_.matches.contains(folder + "/alpha"));
+    QCOMPARE(reads->load(), 2);
+    controller.search("");
+    QTRY_COMPARE(controller.filter_.mime_names.size(), 3);
+    QCOMPARE(reads->load(), 3);
+    QCOMPARE(findRow(controller, "gamma.txt"), 0);
+  }
+
   void mimeCacheUsesNativePaths() {
     QTemporaryDir temp;
     const auto folder = QFile::encodeName(temp.path());

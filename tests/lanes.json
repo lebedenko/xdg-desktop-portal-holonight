@@ -35,6 +35,7 @@
     "qmlFilteredRowsStayConsistent",
     "qmlFolderOpenAndKeyboardRecovery",
     "qmlKeyboardAndFilenameFocus",
+    "restrictiveMimeSearch",
     "saveCandidateProbes",
     "saveCollisionsLeaveFilesystemUnchanged",
     "saveFilesWireAndDestinationSelection",
