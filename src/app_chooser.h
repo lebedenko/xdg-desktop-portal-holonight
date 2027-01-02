@@ -1,4 +1,6 @@
 #pragma once
+#include "application_list_model.h"
+
 #include <QSet>
 #include <QTimer>
 #include <QVariantMap>
@@ -11,6 +13,9 @@ class AppChooser : public QObject {
   Q_OBJECT
   QML_ELEMENT
   QML_UNCREATABLE("Created per portal request")
+  Q_PROPERTY(QAbstractItemModel* applications READ applications CONSTANT)
+  Q_PROPERTY(int visibleCount READ visibleCount NOTIFY rowsChanged)
+  Q_PROPERTY(int selectedRow READ selectedRow NOTIFY selectionChanged)
   Q_PROPERTY(QVariantList rows READ rows NOTIFY rowsChanged)
   Q_PROPERTY(QString selected READ selected NOTIFY selectionChanged)
   Q_PROPERTY(bool canOpen READ canOpen NOTIFY selectionChanged)
@@ -27,7 +32,11 @@ class AppChooser : public QObject {
   AppChooser& operator=(AppChooser&&) = delete;
   void update(const QStringList& choices);
   void stop();
-  [[nodiscard]] QVariantList rows() const { return rows_; }
+  QAbstractItemModel* applications() { return &applications_; }
+  [[nodiscard]] int visibleCount() const { return applications_.rowCount(); }
+  [[nodiscard]] int selectedRow() const { return applications_.rowFor(selected_); }
+  Q_INVOKABLE void selectRow(int row);
+  [[nodiscard]] QVariantList rows() const;
   [[nodiscard]] QString selected() const { return selected_; }
   [[nodiscard]] bool canOpen() const;
   [[nodiscard]] bool canPersist() const;
@@ -53,14 +62,11 @@ class AppChooser : public QObject {
   void refresh();
   PreviewService* preview_;
   QVariantMap details_;
-  QVariantList applications_;
-  QVariantList rows_;
+  ApplicationListModel applications_;
   QString selected_;
-  QString query_;
   QString error_;
   QString last_choice_;
   QString content_type_;
-  int group_ = 0;
   enum class State : std::uint8_t { Idle, Activating, Stopped };
   State state_ = State::Idle;
   struct Attempt {

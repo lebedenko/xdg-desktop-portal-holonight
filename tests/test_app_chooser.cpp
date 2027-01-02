@@ -1,6 +1,7 @@
 #include "presenter.h"
 #include "wayland_parent.h"
 
+#include <QAbstractItemModelTester>
 #include <QBuffer>
 #include <QDBusObjectPath>
 #include <QDBusPendingReply>
@@ -216,21 +217,42 @@ class AppChooserTests : public QObject {
     QDBusConnection::disconnectFromBus("app-broker");
   }
 
+  void applicationModel() {
+    ApplicationListModel model;
+    QAbstractItemModelTester tester(&model);
+    const ApplicationRecord other{"x", "Example", {}, {}, false, false, false};
+    const ApplicationRecord recommended{"y", "Viewer", "Notes", {}, true, true, true};
+    model.replace({other, recommended, other});
+    QCOMPARE(model.rowCount(), 2);
+    QCOMPARE(model.rowFor("x"), 1);
+    QCOMPARE(model.at(0)->appId, "y");
+    QVERIFY(model.index(0, 0).data(ApplicationListModel::LastInGroup).toBool());
+    QVERIFY(model.index(1, 0).data(ApplicationListModel::FirstInGroup).toBool());
+    QVERIFY(model.filter("NOTES", ApplicationGroup::All));
+    QCOMPARE(model.rowFor("x"), -1);
+    QCOMPARE(model.rowFor("y"), 0);
+    QVERIFY(model.filter({}, ApplicationGroup::Other));
+    QCOMPARE(model.rowCount(), 1);
+    QVERIFY(!model.at(0)->resolved);
+    model.replace({recommended});
+    QCOMPARE(model.rowCount(), 0);
+  }
+
   void groupingAndSearch() {
     AppChooser chooser(offered, mime, {});
-    QCOMPARE(chooser.rows().size(), 3);
+    QCOMPARE(chooser.visibleCount(), 3);
     QCOMPARE(chooser.selected(), "editor");
-    QVERIFY(chooser.rows().first().toMap().value("isDefault").toBool());
+    QVERIFY(chooser.applications()->index(0, 0).data(ApplicationListModel::IsDefault).toBool());
     QVERIFY(chooser.canPersist());
     chooser.filter("NOTES", 1);
-    QCOMPARE(chooser.rows().size(), 1);
+    QCOMPARE(chooser.visibleCount(), 1);
     chooser.filter("missing", 2);
     QVERIFY(!chooser.canOpen());
     chooser.select("missing");
     QVERIFY(chooser.canOpen());
     QVERIFY(!chooser.canPersist());
     chooser.filter("desktop", 0);
-    QCOMPARE(chooser.rows().size(), 1);
+    QCOMPARE(chooser.visibleCount(), 1);
     chooser.update({"missing", "viewer.desktop"});
     QCOMPARE(chooser.selected(), "missing");
     chooser.update({"viewer.desktop"});

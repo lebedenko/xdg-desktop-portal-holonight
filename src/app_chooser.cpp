@@ -179,8 +179,7 @@ void AppChooser::resolve(const QStringList& choices, bool initial) {
   QSet<QString> recommended;
   const auto defaultId = defaultHandler(recommended);
   QSet<QString> seen;
-  QVariantList preferred;
-  QVariantList other;
+  QList<ApplicationRecord> records;
   QString offeredDefault;
   for (const auto& appId : choices) {
     if (appId.isEmpty() || seen.contains(appId)) {
@@ -198,17 +197,13 @@ void AppChooser::resolve(const QStringList& choices, bool initial) {
     const auto name = resolved ? QString::fromUtf8(g_app_info_get_display_name(app)) : appId;
     const auto description = resolved ? QString::fromUtf8(g_app_info_get_description(app)) : QString{};
     const auto icon = resolved ? iconName(app) : QString{};
-    QVariantMap row{
-        {"appId", appId},           {"name", name},         {"description", description}, {"icon", icon},
-        {"recommended", suggested}, {"isDefault", current}, {"resolved", resolved},
-    };
-    (suggested ? preferred : other).append(row);
+    records.append({appId, name, description, icon, suggested, current, resolved});
   }
-  applications_ = preferred + other;
+  applications_.replace(std::move(records));
   if (initial) {
     selected_ = seen.contains(last_choice_) ? last_choice_ : offeredDefault;
-    if (selected_.isEmpty() && !applications_.isEmpty()) {
-      selected_ = applications_.first().toMap().value("appId").toString();
+    if (selected_.isEmpty() && visibleCount() > 0) {
+      selected_ = applications_.at(0)->appId;
     }
   } else if (!seen.contains(selected_)) {
     selected_.clear();
@@ -219,58 +214,46 @@ void AppChooser::resolve(const QStringList& choices, bool initial) {
 }
 
 void AppChooser::filter(const QString& query, int group) {
-  query_ = query.trimmed();
-  group_ = group;
-  refresh();
+  if (applications_.filter(query.trimmed(), static_cast<ApplicationGroup>(group))) refresh();
+}
+
+QVariantList AppChooser::rows() const {
+  QVariantList rows;
+  for (int i = 0; i < visibleCount(); ++i) {
+    const auto& app = *applications_.at(i);
+    rows.append(QVariantMap{{"appId", app.appId},
+                            {"name", app.name},
+                            {"icon", app.icon},
+                            {"description", app.description},
+                            {"recommended", app.recommended},
+                            {"isDefault", app.isDefault}});
+  }
+  return rows;
 }
 
 void AppChooser::refresh() {
-  rows_.clear();
-  for (const auto& item : applications_) {
-    const auto row = item.toMap();
-    if (group_ != 0 && row.value("recommended").toBool() != (group_ == 1)) {
-      continue;
-    }
-    if (row.value("name").toString().contains(query_, Qt::CaseInsensitive) ||
-        row.value("description").toString().contains(query_, Qt::CaseInsensitive) ||
-        row.value("appId").toString().contains(query_, Qt::CaseInsensitive)) {
-      rows_.append(item);
-    }
-  }
-  if (state_ == State::Activating && std::ranges::none_of(rows_, [this](const auto& item) {
-        return item.toMap().value("appId").toString() == pending_.id;
-      })) {
+  if (state_ == State::Activating && selectedRow() < 0) {
     discardAttempt();
   }
   emit rowsChanged();
   emit selectionChanged();
 }
 
-bool AppChooser::canOpen() const {
-  return state_ == State::Idle && !selected_.isEmpty() && std::ranges::any_of(rows_, [this](const auto& item) {
-           return item.toMap().value("appId").toString() == selected_;
-         });
-}
+bool AppChooser::canOpen() const { return state_ == State::Idle && selectedRow() >= 0; }
 
 bool AppChooser::canPersist() const {
-  return canOpen() && !content_type_.isEmpty() && std::ranges::any_of(rows_, [this](const auto& item) {
-           const auto row = item.toMap();
-           return row.value("appId").toString() == selected_ && row.value("resolved").toBool();
-         });
+  return canOpen() && !content_type_.isEmpty() && applications_.at(selectedRow())->resolved;
+}
+
+void AppChooser::selectRow(int row) {
+  if (const auto* app = applications_.at(row)) select(app->appId);
 }
 
 void AppChooser::select(const QString& appId) {
-  if (state_ != State::Idle || appId == selected_ || appId.isEmpty()) {
-    return;
-  }
-  for (const auto& item : rows_) {
-    if (item.toMap().value("appId").toString() == appId) {
-      selected_ = appId;
-      error_.clear();
-      emit selectionChanged();
-      return;
-    }
-  }
+  if (state_ != State::Idle || appId == selected_ || applications_.rowFor(appId) < 0) return;
+  selected_ = appId;
+  error_.clear();
+  emit selectionChanged();
 }
 
 void AppChooser::open(bool persist) {
